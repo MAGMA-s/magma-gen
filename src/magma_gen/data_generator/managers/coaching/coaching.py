@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026, Loan Bernat
+
+from magma_core.workers import LMWorker
+from magma_gen.data_generator.data_graph import WaitingTrajectory, FixedAnswer, FailedTrajectory, CoachingTrajectory, RecoverTrajectory
+from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
+from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
+
+from .coach_suboptimal import SuboptimalCoaching
+from .coach_failure import FailureCoaching
+from .coach_recovery import RecoveryCoaching
+from .coach_base import SharedCoachingState
+
+from typing import Dict, List, Optional, Union
+import threading, logging, time
+
+class CoachingManager():
+
+    shared_state : SharedCoachingState
+
+    _current_task_des_current_task_descriptioncription : Dict
+    _tools : List
+
+    # Coachs
+    suboptimal_coach : SuboptimalCoaching
+    failure_coach : FailureCoaching
+    recovery_coach : RecoveryCoaching
+
+    active : bool
+
+    def __init__(self, ollama_worker : LMWorker) -> None:
+        self.shared_state = SharedCoachingState(ollama_worker)
+        self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
+        self.failure_coach = FailureCoaching(self.shared_state)
+        self.recovery_coach = RecoveryCoaching(self.shared_state)
+        self.reset()
+        self.logger = logging.getLogger("COACHING")
+
+        self.thread_running = False
+        self.thread = threading.Thread(target=self._periodic_coaching, args=(5,), daemon=True)
+        self.thread_exception = None
+        self.exception_lock = threading.Lock()
+
+    def reset(self):
+        self.active = True
+
+    def set_descriptions(self, desc : Dict, tools : List):
+        self._current_task_description = desc
+        self._tools = tools
+
+    def _periodic_coaching(self, interval : float):
+        self.thread_running = True
+        try:
+            while self.thread_running:
+                start_time = time.time()
+                if self.active:
+                    if not self.shared_state.someone_coaching():
+                        waiting_traj = self.shared_state.get_for_coaching()
+                        if not waiting_traj is None:
+                            self.logger.info("Start coaching for %d with %s",waiting_traj.node.id, waiting_traj.traj_id)
+                            if isinstance(waiting_traj, WaitingTrajectory):
+                                self.suboptimal_coach.build_payload(waiting_traj, self._current_task_description["task_description"])
+                            elif isinstance(waiting_traj, FailedTrajectory):
+                                self.failure_coach.build_payload(
+                                    waiting_traj,
+                                    self._current_task_description["stages_description"][waiting_traj.stage_id]["goal_description"],
+                                    self._tools
+                                )
+                            elif isinstance(waiting_traj, RecoverTrajectory):
+                                self.recovery_coach.build_payload(waiting_traj)
+                            else:
+                                raise RuntimeError(f"[COACHING] Unknown traj type {type(waiting_traj)}")
+
+                elapsed = time.time() - start_time
+                sleep_time = max(0, interval - elapsed)
+                time.sleep(sleep_time)
+        except Exception as e:
+            with self.exception_lock:
+                self.thread_exception = e
+        
+        self.thread_running = False
+
+
+    ################ STARTING COACHING FUNCTION ######################
+
+    def add_non_optimal_trajectory(self, terminal_node : Union[CommanderNode, AgentNode]) -> bool:
+        """
+        Allows to pass a terminal node which end a trajectory in a non-optimal state.
+        Return True if the trjaectory was added to the waiting list.
+        False means that we already solve a node which is present in the trajectory you tried to optimize.
+        """
+        element = self.suboptimal_coach.add_non_optimal_trajectory(terminal_node, self._current_task_description["stages_description"])
+        return self._add(element)
+
+    def add_failed_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], stage_id : int, exceeds : bool) -> bool:
+        """
+        Launch a coaching for a failed trajectory node. 
+        Currently supporting only 1-length traj on text-only stage.
+        """
+        element = self.failure_coach.add_failed_trajectory(terminal_node, stage_id, self._current_task_description["stages_description"], exceeds)
+        return self._add(element)
+    
+    def add_planning_error_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], status_dict : Dict):
+        """
+        Send a trajectory to the recovery coaching system.
+        Allows to generate alternative path to make the model recover from this bad state.
+        """
+        element = self.recovery_coach.add_planner_error_trajectory(terminal_node, status_dict)
+        return self._add(element)
+        
+    ######################
+
+    def _add(self, element : Optional[CoachingTrajectory]) -> bool:
+        if element is None:
+            return False
+
+        self.shared_state.add_novel_trajectory(element)
+        if not self.thread_running:
+            if self.thread_exception is not None:
+                raise self.thread_exception
+            self.thread.start()
+
+        return True
+
+    def is_coaching(self) -> bool:
+        """
+        Return True if a coaching is still in generation.
+        """
+        return self.shared_state.keep_alive()
+
+    def get_recent_coaching(self) -> List[FixedAnswer]:
+        """
+        Return a list of recent fixed nodes
+        """
+        return self.shared_state.get_waiting_answer()
+    
+    def has_pending_answer(self) -> bool:
+        return self.shared_state.has_waiting_answer()
+    

@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026, Loan Bernat
+
+from abc import ABC, abstractmethod
+from typing import Type, List, Optional, Dict
+import json, os, threading, random
+from queue import Queue
+from concurrent.futures import Future
+
+from ..scoring.scorer import SpecificScorer
+from ..scoring.scorer.commander_scoring import LazyCommanderScorer
+
+from magma_core.workers import LMWorker
+from magma_core.protocol.payload import BasePayload
+
+class DatasetBuilder(ABC):
+    """
+    Base class to export data to form a DATASET from an output folder of the generation pipeline.
+    Handles score computing, analytics and formatting.
+
+    You can define your own Builder by overriding this base class.
+    """
+
+    COM_SCORER_CLS : Type[SpecificScorer]
+    _com_scorer : SpecificScorer
+
+    workers : List[LMWorker]
+
+    pending_payloads : Queue[BasePayload]
+    sended_payloads : List[List[BasePayload]]
+    payload_lock = threading.Lock()
+    payload_condition = threading.Condition(payload_lock)
+    PAYLOAD_ID = 0
+
+    c_datas : Queue
+    nb_of_augment : int
+
+    ROBOT_NAME_POOL = [
+        "panda",
+        "franka",
+        "ur5",
+        "ur10",
+        "iiwa",
+        "sawyer",
+        "fetch",
+        "tiago",
+        "pepper",
+        "hsr",
+        "stretch",
+        "pr2",
+        "baxter",
+        "xarm7",
+        "xarm6",
+    ]
+
+    def __init__(
+            self,
+            commander_scoring_mode : str,
+            nb_of_augment : int, # Recommended between 1 and 4
+            ollama_instances : List[int],
+        ) -> None:
+        if commander_scoring_mode == "lazy":
+            self.COM_SCORER_CLS = LazyCommanderScorer
+        elif commander_scoring_mode == "per_constraint":
+            raise NotImplementedError()
+        else:
+            raise ValueError(f"The commander scoring mode {commander_scoring_mode} is unknown")
+        
+        self.pending_payloads = Queue()
+        self.c_datas = Queue()
+        self.m_datas = Queue()
+        self.workers = []
+        for instance in ollama_instances:
+            self.workers.append(
+                LMWorker(
+                    ollama_instance=instance,
+                    model_name="gpt-oss:20b"
+                )
+            )
+        self.sended_payloads = [[] for _ in range(len(self.workers))]
+        self.nb_of_augment = nb_of_augment
+
+    def _load_file(self, overall_path : str, filename : str) -> Dict:
+        with open(os.path.join(overall_path, filename), "r") as f:
+            out = json.load(f)
+        return out
+    
+    def _update_pending_payload(self, payload_id : int):
+        """
+        If a pending is available, sending it to one of the worker available
+        """
+        id = None
+        saved_payload = None
+        for i, worker_list in enumerate(self.sended_payloads):
+            for old_payload in worker_list:
+                if old_payload.id == payload_id:
+                    saved_payload = old_payload
+                    id = i
+                    break
+            if id is not None:
+                break
+        if id is None or saved_payload is None:
+            raise RuntimeError("Trying to remove an ID that is not pending")
+        self.sended_payloads[id].remove(saved_payload)
+        if not self.pending_payloads.empty():
+            with self.payload_lock:
+                payload = self.pending_payloads.get()
+                payload.id = self.PAYLOAD_ID
+                self.PAYLOAD_ID+=1
+                self.sended_payloads[id].append(payload)
+                self.workers[id].submit(payload, callback=self._on_eval_recieve)
+
+        with self.payload_condition:
+            print(f"[RUNNER] Remaining {self.pending_payloads.qsize()} + {[len(s) for s in self.sended_payloads]}")
+            self.payload_condition.notify_all()
+        return saved_payload
+
+    def _send_to_workers(self, payload : BasePayload):
+        """
+        Allows to send the payload to one of the workers available
+        """
+        with self.payload_lock:
+            id = None
+            for i, payload_list in enumerate(self.sended_payloads):
+                if len(payload_list) < 3:
+                    id = i
+                    break
+            if id is not None:
+                payload.id = self.PAYLOAD_ID
+                self.PAYLOAD_ID+=1
+                self.sended_payloads[id].append(payload)
+                self.workers[id].submit(payload, callback=self._on_eval_recieve)
+            else:
+                self.pending_payloads.put(payload)
+
+    def _on_eval_recieve(self, fut : Future):
+        i, result = fut.result()
+        p = self._update_pending_payload(i)
+
+        ext = self._com_scorer.extract_selection(result, p)
+
+        for data in ext:
+            self.c_datas.put(data)
+
+    @abstractmethod
+    def _recursive_commander_scoring(self, config : Dict, filename : str, stage : int):
+        raise NotImplementedError
+
+    @abstractmethod
+    def _recursive_memorizer_scoring(self, config : Dict, filename : str, stage : int):
+        raise NotADirectoryError
+
+    @abstractmethod
+    def read(self, config : Dict):
+        self._com_scorer = self.COM_SCORER_CLS(config["task_description"])
+
+        if config["mode"] == "single":
+            self._recursive_commander_scoring(config, "0.json", 0)
+        else:
+            self._recursive_commander_scoring(config, "c0.json", 0)
+
+        #wait for 
+        with self.payload_condition:
+            self.payload_condition.wait_for(
+                lambda: self.pending_payloads.empty() and all(len(sub) == 0 for sub in self.sended_payloads)
+            )
+    
+    def export(self, folder_path : str):
+        if not self.c_datas.empty():  
+            with open(os.path.join(folder_path,"commander_data.json"), "w+") as f:
+                f.write("[\n")
+                while True:
+                    item = self.c_datas.get()
+                    f.write(json.dumps(item))
+                    if not self.c_datas.empty():
+                        f.write(",\n")
+                    else:
+                        break
+                f.write(']')
+        else:
+            print("[RUNNER] Warn : Empty commander data list found")
+
+        if not self.m_datas.empty():
+            with open(os.path.join(folder_path,"memorizer_data.json"), "w+") as f:
+                f.write("[\n")
+                while True:
+                    item = self.m_datas.get()
+                    f.write(json.dumps(item))
+                    if not self.m_datas.empty():
+                        f.write(",\n")
+                    else:
+                        break
+                f.write(']')
