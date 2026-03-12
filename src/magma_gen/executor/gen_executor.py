@@ -3,6 +3,7 @@
 
 from typing import Dict, List, Any, Tuple, cast, Union, Type
 from collections import OrderedDict, defaultdict
+from magma_core.base.tasks.base_task import BaseTask
 import torch, json
 from concurrent.futures import Future
 import threading
@@ -52,29 +53,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         self.tool_in_verif = {}
         self.tmp_verified_tool = {}
 
-
-    def compute_partial_reward(self, node_id : int) -> float:
-        """
-        Compute a partial reward for a given node_id. Must be implemented in child class.
-        """
-        return 0
-
-    # def compute_score_for_successfull_leaf(self, node_level : int) -> float:
-    #     """
-    #     Compute a score for a leaf node which have succeed in its environment.
-    #     """
-    #     if node_level < self.task_ref.target_steps:
-    #         return 0
-    #     return (1 - (abs(node_level - self.task_ref.target_steps) / node_level)) * 10
-
-
-    def initialize(self, task_name : str, task_arguments : Dict, build_first_stage : bool = True, obs_mode : str = "state_dict") -> DefaultEnv:
+    def initialize(self, task_ref: BaseTask, build_first_stage: bool = True, obs_mode: str = "state_dict") -> DefaultEnv:
         self.env_execution_manager = EnvExecutionManager(self.nb_env)
         self.tool_waiting_list = []
         self.tmp_empty_tool = []
         self.tool_in_verif = {}
         self.tmp_verified_tool = {}
-        out = super().initialize(task_name, task_arguments, build_first_stage, obs_mode)
+        out = super().initialize(task_ref, build_first_stage, obs_mode)
         self.env_execution_manager.init_state_dict(self.env.get_state_dict())
         return out
     
