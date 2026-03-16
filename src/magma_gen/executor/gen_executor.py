@@ -45,7 +45,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             gui : bool = False,
             randomized : bool = False,
         ):
-        super().__init__(nb_env, planner_endpoint=planner_endpoint, ollama_worker=ollama_worker, gui=gui, randomized=randomized)
+        super().__init__(nb_env, planner_endpoint=planner_endpoint, ollama_worker=ollama_worker, gui=gui, nb_randomization=int(randomized))
 
         self.env_execution_manager = EnvExecutionManager(self.nb_env)
         self.tool_waiting_list = []
