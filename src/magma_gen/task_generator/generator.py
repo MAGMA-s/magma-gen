@@ -1,6 +1,8 @@
 import random
+from typing import List
 
 from magma_core.base.tasks import TaskDefinition, BaseTask
+from magma_core.base.user_request import BaseRequest
 
 class TaskGenerator:
 
@@ -8,11 +10,20 @@ class TaskGenerator:
     def generate(self, definition : TaskDefinition) -> BaseTask:
         task = definition.build_default_task()
         task.stages = []
-        state = definition.starting_state
+        base_state = definition.starting_state.clone()
+        state = base_state.clone()
         for i in range(5): # plus tard on loop sur autre chose
             # print("state : ", state)
-            valid_requests = [r for r in definition.active_requests if r.pre_condition(state)]
-            req = random.choice(valid_requests) #plus tard on sample au propre
+            requests : List[BaseRequest] = []
+            weights = []
+            for r in definition.active_requests:
+                w = r.sampling_weight(state)
+                if w > 0:
+                    requests.append(r)
+                    weights.append(w)
+
+            req = random.choices(requests, weights=weights, k=1)[0]
+            
             # print(f"sampling : {req.__class__.__name__}")
             # print("--------")
             s = req.create_stages(state)
@@ -21,5 +32,7 @@ class TaskGenerator:
             task.stages.extend(s)
             state = req.apply_request(state)
 
+            if req.force_state_recompute():
+                state = state.recompute_from_base(base_state)
 
         return task
