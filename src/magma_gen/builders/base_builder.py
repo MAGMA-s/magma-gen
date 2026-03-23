@@ -2,14 +2,15 @@
 # Copyright (c) 2026, Loan Bernat
 
 from abc import ABC, abstractmethod
-from typing import Type, List, Optional, Dict
+from typing import Type, List, Dict
 import json, os, threading, random
 from queue import Queue
 from concurrent.futures import Future
 
 from ..scoring.scorer import SpecificScorer
-from ..scoring.scorer.commander_scoring import LazyCommanderScorer
+from ..scoring.commander_scoring import LazyCommanderScorer
 
+from magma_core.configs import BackendConfig
 from magma_core.workers import LMWorker
 from magma_core.protocol.payload import BasePayload
 
@@ -57,7 +58,7 @@ class DatasetBuilder(ABC):
             self,
             commander_scoring_mode : str,
             nb_of_augment : int, # Recommended between 1 and 4
-            ollama_instances : List[int],
+            backends : Dict[str, BackendConfig],
         ) -> None:
         if commander_scoring_mode == "lazy":
             self.COM_SCORER_CLS = LazyCommanderScorer
@@ -70,13 +71,13 @@ class DatasetBuilder(ABC):
         self.c_datas = Queue()
         self.m_datas = Queue()
         self.workers = []
-        for instance in ollama_instances:
-            self.workers.append(
-                LMWorker(
-                    ollama_instance=instance,
-                    model_name="gpt-oss:20b"
-                )
-            )
+        for _, backend_config in backends.items():
+            print(f"[BUILDER] Creating a worker to {backend_config.endpoint}")
+            self.workers.append(LMWorker(backend_config))
+
+        if len(self.workers) == 0:
+            raise ValueError("There is no active backend specified for the dataset export builder.")
+
         self.sended_payloads = [[] for _ in range(len(self.workers))]
         self.nb_of_augment = nb_of_augment
 
