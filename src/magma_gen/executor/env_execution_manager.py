@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Dict, Optional, Union
+from typing import Any, List, Dict, Optional, Union
 import threading
+import copy
 
 from magma_core.base.data_structures import ToolInfos, EnvCreationInfos, ToolCall, MultipleToolCall
 from magma_core.utils.global_utils import extract_env_state_val
@@ -27,6 +28,19 @@ class EnvExecutionManager:
         self.executing_envs = {}
         self.saved_env_data = {}
 
+    def _copy_composite_progress(self, composite_progress : Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        return copy.deepcopy({} if composite_progress is None else composite_progress)
+
+    def _copy_saved_env_data(self, node_id : int) -> Dict[str, Any]:
+        saved_data = self.saved_env_data[node_id]
+        return {
+            "env_state": saved_data["env_state"].copy(),
+            "logs": saved_data["logs"].copy(),
+            "stage_id": saved_data["stage_id"],
+            "stage_log_length": saved_data["stage_log_length"],
+            "composite_progress": self._copy_composite_progress(saved_data.get("composite_progress")),
+        }
+
     def _get_free_id(self):
         try:
             idx = self.free_indices.index(True)
@@ -43,12 +57,14 @@ class EnvExecutionManager:
         env_id = self._get_free_id()
         if env_id == None:
             return None
+        source_data = self._copy_saved_env_data(tc.source_node_id)
         return EnvCreationInfos(
             env_id=env_id,
-            env_state = self.saved_env_data[tc.source_node_id]["env_state"].copy(),
-            logs = self.saved_env_data[tc.source_node_id]["logs"].copy(),
-            stage_id = self.saved_env_data[tc.source_node_id]["stage_id"],
-            stage_log_length=self.saved_env_data[tc.source_node_id]["stage_log_length"],
+            env_state = source_data["env_state"],
+            logs = source_data["logs"],
+            composite_progress = source_data["composite_progress"],
+            stage_id = source_data["stage_id"],
+            stage_log_length=source_data["stage_log_length"],
             tool_call=tc,
             node_id=current_node_id
         )
@@ -62,22 +78,31 @@ class EnvExecutionManager:
         """
         if not node_id in self.saved_env_data:
             raise RuntimeError(f"Try to access saved information for a non-saved node {node_id}")
-        return self.saved_env_data[node_id].copy()
+        return self._copy_saved_env_data(node_id)
     
-    def overridde_saved_infos(self, node_id : int, new_env_state : Optional[Dict], new_stage_id : Optional[int], new_logs : Optional[List]):
+    def overridde_saved_infos(
+            self,
+            node_id : int,
+            new_env_state : Optional[Dict],
+            new_stage_id : Optional[int],
+            new_logs : Optional[List],
+            new_composite_progress : Optional[Dict[str, Any]] = None,
+        ):
         """
         Override saved dict infos for a specific node_id. You can set to None, fields you do not want to override.
         """
         if not node_id in self.saved_env_data:
             raise RuntimeError(f"Try to access saved information for a non-saved node {node_id}")
         
-        self.saved_env_data[node_id] = self.saved_env_data[node_id].copy()
+        self.saved_env_data[node_id] = self._copy_saved_env_data(node_id)
         if new_env_state is not None:
             self.saved_env_data[node_id]["env_state"] = new_env_state
         if new_stage_id is not None:
             self.saved_env_data[node_id]["stage_id"] = new_stage_id
         if new_logs is not None:
             self.saved_env_data[node_id]["logs"] = new_logs
+        if new_composite_progress is not None:
+            self.saved_env_data[node_id]["composite_progress"] = self._copy_composite_progress(new_composite_progress)
 
     
     def pass_to_next_stage(self, env_id : int):
@@ -113,7 +138,8 @@ class EnvExecutionManager:
                 "env_state" : cleaned_env_state,
                 "logs" : tool_infos.logs,
                 "stage_id" : tool_infos.current_task_stage,
-                "stage_log_length" : tool_infos.stage_log_start_idx
+                "stage_log_length" : tool_infos.stage_log_start_idx,
+                "composite_progress" : self._copy_composite_progress(tool_infos.composite_progress),
             }
 
             self.free_indices[env_id] = True
@@ -128,12 +154,13 @@ class EnvExecutionManager:
             "env_state" : st,
             "logs" : [],
             "stage_id" : 0,
-            "stage_log_length" : 0
+            "stage_log_length" : 0,
+            "composite_progress" : {},
         }
 
     def add_ref_between_nodes_id(self, source_id : int, node_id : int):
         """allows to save the state dict reference of the source_id into the node_id"""
-        self.saved_env_data[node_id] = self.saved_env_data[source_id]
+        self.saved_env_data[node_id] = self._copy_saved_env_data(source_id)
 
 
     def add_to_executing_dict(self, tool_infos : ToolInfos, reserved_id : int):

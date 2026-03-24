@@ -101,6 +101,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         node_id=env_info.node_id,
                         source_node_id=env_info.tool_call.source_node_id,
                         logs=env_info.logs,
+                        composite_progress=env_info.composite_progress,
                         original_log_length=env_info.stage_log_length
                     )
                     self.env_execution_manager.add_to_executing_dict(tool_infos, env_id)
@@ -115,6 +116,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         node_id= env_info.node_id,
                         source_node_id=env_info.tool_call.source_node_id,
                         logs= env_info.logs,
+                        composite_progress=env_info.composite_progress,
                         original_log_length=env_info.stage_log_length
                     )
                     self.env_execution_manager.add_to_executing_dict(tool_infos, env_id)
@@ -218,7 +220,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 
                 # compute log score and combine it with env_ended
                 full_logs, stage_logs = self._get_logs(env_id)
-                log_score = self.task_ref.verif_stage_log_completion(stage_id, full_log=full_logs, stage_log=stage_logs)
+                log_score = self.task_ref.verif_stage_log_completion(
+                    stage_id,
+                    full_log=full_logs,
+                    stage_log=stage_logs,
+                    composite_progress=env_infos.composite_progress,
+                )
                 stage_score = self.task_ref.combine_stage_verif_scores(stage_id, env_scores[i].item(), log_score)
   
                 tool_status = ToolStatus(
@@ -405,7 +412,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
  
     def _get_node_infos(self, node_id):
         """Allows to retrieve the env information (env_state and logs) from a specific nodes"""
-        return self.env_execution_manager.saved_env_data[node_id]
+        return self.env_execution_manager.get_saved_node_dict(node_id)
 
 
     def _update_waiting_list(self, tools_call : Dict[int,CommanderAnswer]) -> List[EnvCreationInfos]:
