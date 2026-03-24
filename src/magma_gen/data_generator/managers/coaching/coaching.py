@@ -48,6 +48,12 @@ class CoachingManager():
         self._current_task_description = desc
         self._tools = tools
 
+    def _is_composite_stage(self, stage_id: int) -> bool:
+        stages_description = self._current_task_description.get("stages_description", [])
+        if stage_id < 0 or stage_id >= len(stages_description):
+            return False
+        return len(stages_description[stage_id].get("composite", [])) > 0
+
     def _periodic_coaching(self, interval : float):
         self.thread_running = True
         try:
@@ -89,6 +95,13 @@ class CoachingManager():
         Return True if the trjaectory was added to the waiting list.
         False means that we already solve a node which is present in the trajectory you tried to optimize.
         """
+        if self._is_composite_stage(terminal_node.get_stage_id()):
+            # TODO: support StageComposite in coaching.
+            self.logger.info(
+                "Skipping non-optimal coaching for composite stage %d",
+                terminal_node.get_stage_id(),
+            )
+            return False
         element = self.suboptimal_coach.add_non_optimal_trajectory(terminal_node, self._current_task_description["stages_description"])
         return self._add(element)
 
@@ -97,6 +110,13 @@ class CoachingManager():
         Launch a coaching for a failed trajectory node. 
         Currently supporting only 1-length traj on text-only stage.
         """
+        if self._is_composite_stage(stage_id):
+            # TODO: support StageComposite in coaching.
+            self.logger.info(
+                "Skipping failure coaching for composite stage %d",
+                stage_id,
+            )
+            return False
         element = self.failure_coach.add_failed_trajectory(terminal_node, stage_id, self._current_task_description["stages_description"], exceeds)
         return self._add(element)
     
@@ -105,6 +125,13 @@ class CoachingManager():
         Send a trajectory to the recovery coaching system.
         Allows to generate alternative path to make the model recover from this bad state.
         """
+        if self._is_composite_stage(terminal_node.get_stage_id()):
+            # TODO: support StageComposite in coaching.
+            self.logger.info(
+                "Skipping recovery coaching for composite stage %d",
+                terminal_node.get_stage_id(),
+            )
+            return False
         element = self.recovery_coach.add_planner_error_trajectory(terminal_node, status_dict)
         return self._add(element)
         

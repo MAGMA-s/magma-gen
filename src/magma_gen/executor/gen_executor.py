@@ -16,7 +16,7 @@ from magma_core.base.envs import DefaultEnv
 from magma_core.base.executor import ToolsBaseExecutor
 from magma_core.protocol.payload.user_sim_payload import JudgePayload
 from magma_core.workers import LMWorker
-from magma_core.utils.global_utils import add_batch_dim
+from magma_core.utils.global_utils import add_batch_dim, batch_set_value
 
 from .env_execution_manager import EnvExecutionManager
 
@@ -206,6 +206,9 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
 
             # OTHERWISE CLASSIC VERIFICATION
+
+            # StageComposite rely on this exact order (env verif then iterate on logs in the same orders than env_ids)
+            # If change -> Need update in Composite
             env_scores = self.task_ref.verif_stage_env_completion(stage_id, obs, env_ids)
             env_stage_progression = []
 
@@ -217,14 +220,14 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 full_logs, stage_logs = self._get_logs(env_id)
                 log_score = self.task_ref.verif_stage_log_completion(stage_id, full_log=full_logs, stage_log=stage_logs)
                 stage_score = self.task_ref.combine_stage_verif_scores(stage_id, env_scores[i].item(), log_score)
-
+  
                 tool_status = ToolStatus(
                     result = results,
                     planning_errors= [not r for r in results], #the inverse of results
                     mess=mess,
                     next_situation=init_situation,
                     stage_id=stage_id,
-                    stage_state = self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step),
+                    stage_state = self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step,optional_log=full_logs),
                     reward=stage_score,
                     attributes_modif=att_modif
                 )
@@ -236,6 +239,15 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     if init_situation is not None: # If there is a next stage
                         env_stage_progression.append(env_id)
                         self.env_execution_manager.pass_to_next_stage(env_id)
+                elif self.task_ref.should_reset_same_stage(stage_id):
+                    # stage composite special reset case
+                    batch_set_value(
+                        state_env=env_state_dict,
+                        env_ids=torch.tensor([env_id]),
+                        template=self.task_ref._default_env_state
+                    )
+                    self.env_execution_manager.executing_envs[env_id].stage_log_start_idx=len(self.env_execution_manager.executing_envs[env_id].logs)
+
 
                 env_to_remove.append(env_id)
                 soft_reset.append(all(tool_status.planning_errors))
