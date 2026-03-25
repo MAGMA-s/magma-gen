@@ -31,17 +31,23 @@ def parse_args():
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
-        "--task", "-t",
+        "--preset", "-p",
         type=str,
         default=None,
-        help="The name of the specific Task class (e.g., SortCubeRedCycleBluePick, SortCubeToolsExecutor). It won't use the curriculum."
+        help="The name of the specific Task Preset class : 'scenario_name.task_class_name'. It won't use the curriculum building."
+    )
+    group.add_argument(
+        "--definition", "-d",
+        type=str,
+        default=None,
+        help="The name of the specific Task Definition class : 'scenario_name.task_class_name'. It won't use the curriculum building but the task is build dynamically."
     )
     group.add_argument(
         "--scenarios", "-s",
         type=str,
         nargs="+",
         default=['all'],
-        help="The names of scenarios to load task from. You can specify 'all' to do on all possible tasks. It will use the curriculum system"
+        help="The names of scenarios to load tasks from. You can specify 'all' to do on all possible tasks. It will use the curriculum system"
     )
 
     parser.add_argument(
@@ -213,15 +219,22 @@ def main(args):
     magma_config = MAGMAConfig.load(default_path)
     magma_config.override_with_dict(config_dict)
 
-    if args.task is not None:
+    if args.preset is not None:
         runner = GenerationTaskRunner(
-            args.task,
+            task_preset=args.preset,
             task_arguments=args.extra,
             config=magma_config,
             open_gui=args.gui,
             output_folder=f_path,
         )
-        
+    elif args.definition is not None:
+        runner = GenerationTaskRunner(
+            task_definition=args.definition,
+            task_arguments=args.extra,
+            config=magma_config,
+            open_gui=args.gui,
+            output_folder=f_path,
+        )
     elif len(args.scenarios) > 0:
         if args.extra != {}:
             print(f"[RUNNER] You use the --scenario and specified some extra args : {args.extra.keys()}. They will be ignored.")

@@ -3,6 +3,7 @@
 
 from typing import Dict, List, Any, Tuple, cast, Union, Type
 from collections import OrderedDict, defaultdict
+from magma_core.base.tasks.base_task import BaseTask
 import torch, json
 from concurrent.futures import Future
 import threading
@@ -15,7 +16,7 @@ from magma_core.base.envs import DefaultEnv
 from magma_core.base.executor import ToolsBaseExecutor
 from magma_core.protocol.payload.user_sim_payload import JudgePayload
 from magma_core.workers import LMWorker
-from magma_core.utils.global_utils import add_batch_dim
+from magma_core.utils.global_utils import add_batch_dim, batch_set_value
 
 from .env_execution_manager import EnvExecutionManager
 
@@ -44,7 +45,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             gui : bool = False,
             randomized : bool = False,
         ):
-        super().__init__(nb_env, planner_endpoint=planner_endpoint, ollama_worker=ollama_worker, gui=gui, randomized=randomized)
+        super().__init__(nb_env, planner_endpoint=planner_endpoint, ollama_worker=ollama_worker, gui=gui, nb_randomization=int(randomized))
 
         self.env_execution_manager = EnvExecutionManager(self.nb_env)
         self.tool_waiting_list = []
@@ -52,29 +53,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         self.tool_in_verif = {}
         self.tmp_verified_tool = {}
 
-
-    def compute_partial_reward(self, node_id : int) -> float:
-        """
-        Compute a partial reward for a given node_id. Must be implemented in child class.
-        """
-        return 0
-
-    # def compute_score_for_successfull_leaf(self, node_level : int) -> float:
-    #     """
-    #     Compute a score for a leaf node which have succeed in its environment.
-    #     """
-    #     if node_level < self.task_ref.target_steps:
-    #         return 0
-    #     return (1 - (abs(node_level - self.task_ref.target_steps) / node_level)) * 10
-
-
-    def initialize(self, task_name : str, task_arguments : Dict, build_first_stage : bool = True, obs_mode : str = "state_dict") -> DefaultEnv:
+    def initialize(self, task_ref: BaseTask, build_first_stage: bool = True, obs_mode: str = "state_dict") -> DefaultEnv:
         self.env_execution_manager = EnvExecutionManager(self.nb_env)
         self.tool_waiting_list = []
         self.tmp_empty_tool = []
         self.tool_in_verif = {}
         self.tmp_verified_tool = {}
-        out = super().initialize(task_name, task_arguments, build_first_stage, obs_mode)
+        out = super().initialize(task_ref, build_first_stage, obs_mode)
         self.env_execution_manager.init_state_dict(self.env.get_state_dict())
         return out
     
@@ -116,6 +101,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         node_id=env_info.node_id,
                         source_node_id=env_info.tool_call.source_node_id,
                         logs=env_info.logs,
+                        composite_progress=env_info.composite_progress,
                         original_log_length=env_info.stage_log_length
                     )
                     self.env_execution_manager.add_to_executing_dict(tool_infos, env_id)
@@ -130,6 +116,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         node_id= env_info.node_id,
                         source_node_id=env_info.tool_call.source_node_id,
                         logs= env_info.logs,
+                        composite_progress=env_info.composite_progress,
                         original_log_length=env_info.stage_log_length
                     )
                     self.env_execution_manager.add_to_executing_dict(tool_infos, env_id)
@@ -221,6 +208,9 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
 
             # OTHERWISE CLASSIC VERIFICATION
+
+            # StageComposite rely on this exact order (env verif then iterate on logs in the same orders than env_ids)
+            # If change -> Need update in Composite
             env_scores = self.task_ref.verif_stage_env_completion(stage_id, obs, env_ids)
             env_stage_progression = []
 
@@ -230,16 +220,21 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 
                 # compute log score and combine it with env_ended
                 full_logs, stage_logs = self._get_logs(env_id)
-                log_score = self.task_ref.verif_stage_log_completion(stage_id, full_log=full_logs, stage_log=stage_logs)
+                log_score = self.task_ref.verif_stage_log_completion(
+                    stage_id,
+                    full_log=full_logs,
+                    stage_log=stage_logs,
+                    composite_progress=env_infos.composite_progress,
+                )
                 stage_score = self.task_ref.combine_stage_verif_scores(stage_id, env_scores[i].item(), log_score)
-
+  
                 tool_status = ToolStatus(
                     result = results,
                     planning_errors= [not r for r in results], #the inverse of results
                     mess=mess,
                     next_situation=init_situation,
                     stage_id=stage_id,
-                    stage_state = self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step),
+                    stage_state = self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step,optional_log=full_logs),
                     reward=stage_score,
                     attributes_modif=att_modif
                 )
@@ -251,6 +246,15 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     if init_situation is not None: # If there is a next stage
                         env_stage_progression.append(env_id)
                         self.env_execution_manager.pass_to_next_stage(env_id)
+                elif self.task_ref.should_reset_same_stage(stage_id):
+                    # stage composite special reset case
+                    batch_set_value(
+                        state_env=env_state_dict,
+                        env_ids=torch.tensor([env_id]),
+                        template=self.task_ref._default_env_state
+                    )
+                    self.env_execution_manager.executing_envs[env_id].stage_log_start_idx=len(self.env_execution_manager.executing_envs[env_id].logs)
+
 
                 env_to_remove.append(env_id)
                 soft_reset.append(all(tool_status.planning_errors))
@@ -408,7 +412,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
  
     def _get_node_infos(self, node_id):
         """Allows to retrieve the env information (env_state and logs) from a specific nodes"""
-        return self.env_execution_manager.saved_env_data[node_id]
+        return self.env_execution_manager.get_saved_node_dict(node_id)
 
 
     def _update_waiting_list(self, tools_call : Dict[int,CommanderAnswer]) -> List[EnvCreationInfos]:

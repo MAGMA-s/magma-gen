@@ -13,6 +13,7 @@ from .logger import setup_logging
 # Specific
 from ..data_generator.managers.dual_agent import DualAgentManager, DualGraphManager, DualNodeEndManager
 from ..data_generator.managers.single_agent import SingleAgentManager, SingleGraphManager, SingleNodeEndManager
+from ..task_generator import TaskGenerator
 
 from magma_core.base.envs import DefaultEnv
 from magma_core.configs import MAGMAConfig
@@ -29,6 +30,9 @@ class GenerationRunner(ABC):
     node_end_manager : BaseNodeEndManager
     coaching_manager : Optional[CoachingManager]
     counter_manager : CounterManager
+
+    # Task Generator
+    task_generator : TaskGenerator
 
     _env_ref : DefaultEnv
     _model_infos : Dict
@@ -54,6 +58,8 @@ class GenerationRunner(ABC):
             AgentCLS, GraphCLS, EndCLS = SingleAgentManager, SingleGraphManager, SingleNodeEndManager
 
         setup_logging("output/debug.log",level=logging.INFO)
+
+        self.task_generator = TaskGenerator()
 
         #hardcoded for now
         # TODO: make a meta-worker which can allows multiple worker instance and queue in parrallel

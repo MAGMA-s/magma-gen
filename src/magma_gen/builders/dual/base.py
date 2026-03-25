@@ -9,6 +9,7 @@ import random, json
 from magma_gen.builders.base_builder import DatasetBuilder
 from magma_gen.scoring import SpecificScorer
 from magma_gen.scoring.memorizer_scoring import SFTMemoryScorer
+from magma_core.configs import BackendConfig
 from magma_core.protocol.payload.dataset_build_payload import MemoryCoherenceLeafPayload
 from magma_core.utils.text_utils import transform_json_to_memorizer_output
 
@@ -24,9 +25,9 @@ class DualAgentDatasetBuilder(DatasetBuilder):
             commander_scoring_mode: str,
             memorizer_scoring_mode : str,
             nb_of_augment: int,
-            ollama_instances: List[int]
+            backends: Dict[str, BackendConfig]
         ) -> None:
-        super().__init__(commander_scoring_mode, nb_of_augment, ollama_instances)
+        super().__init__(commander_scoring_mode, nb_of_augment, backends)
 
         if memorizer_scoring_mode == "base":
             self.MEM_SCORER_CLS = SFTMemoryScorer
