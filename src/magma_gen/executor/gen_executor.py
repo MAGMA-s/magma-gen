@@ -166,13 +166,24 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     env_id
                 )
 
-            if env_infos.all_finished():
-                if env_infos.is_full_error(): #All tools have fail (error in processing, bad robot name, full syntax errors)
-                    env_to_remove.append(env_id)
-                    soft_reset.append(False)
-                    results, mess, att_modif = env_infos.build_return()
-                    ts = ToolStatus(result=results, planning_errors=results, mess=mess, stage_id=env_infos.current_task_stage, attributes_modif=att_modif)
-                    ts.stage_state = self.task_ref.get_stage_state(env_infos.current_task_stage, env_infos.current_agent_step)
+                if env_infos.all_finished():
+                    if env_infos.is_full_error(): #All tools have fail (error in processing, bad robot name, full syntax errors)
+                        env_to_remove.append(env_id)
+                        soft_reset.append(False)
+                        results, mess, att_modif = env_infos.build_return()
+                    ts = ToolStatus(
+                        result=results,
+                        planning_errors=results,
+                        stage_id=env_infos.current_task_stage,
+                        error_descriptions=env_infos.get_error_descriptions(),
+                        mess=mess,
+                        attributes_modif=att_modif,
+                    )
+                    ts.stage_state = self.task_ref.get_stage_state(
+                        env_infos.current_task_stage,
+                        env_infos.current_agent_step,
+                        error_state=env_infos.error_state,
+                    )
                     out[env_infos.node_id] = ts
                     # print(f"[EXECUTION] Node {env_infos.node_id} (env {env_id}) ends at {env_infos.current_agent_step} with {ts.stage_state}. Errors : {ts.mess}")
                 else:
@@ -196,10 +207,15 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     tool_status = ToolStatus(
                         result = [False]*len(env_infos.tool_robots),
                         planning_errors=[False]*len(env_infos.tool_robots),
+                        error_descriptions=[""]*len(env_infos.tool_robots),
                         mess="",
                         next_situation=init_situation,
                         stage_id=stage_id,
-                        stage_state= self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step),
+                        stage_state= self.task_ref.get_stage_state(
+                            stage_id,
+                            env_infos.current_agent_step,
+                            error_state=env_infos.error_state,
+                        ),
                         reward=0,
                         stage_success=StageSuccess.FAILED
                     )
@@ -233,10 +249,16 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 tool_status = ToolStatus(
                     result = results,
                     planning_errors= [not r for r in results], #the inverse of results
+                    error_descriptions=env_infos.get_error_descriptions(),
                     mess=mess,
                     next_situation=init_situation,
                     stage_id=stage_id,
-                    stage_state = self.task_ref.get_stage_state(stage_id, env_infos.current_agent_step,optional_log=full_logs),
+                    stage_state = self.task_ref.get_stage_state(
+                        stage_id,
+                        env_infos.current_agent_step,
+                        optional_log=full_logs,
+                        error_state=env_infos.error_state,
+                    ),
                     reward=stage_score,
                     attributes_modif=att_modif
                 )
@@ -299,8 +321,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 out[tool_infos.node_id] = ToolStatus(
                         result=[True],
                         planning_errors=[False],
+                        error_descriptions=[""],
                         stage_id= tool_infos.current_task_stage,
-                        stage_state = self.task_ref.get_stage_state(tool_infos.current_task_stage, tool_infos.current_agent_step)
+                        stage_state = self.task_ref.get_stage_state(
+                            tool_infos.current_task_stage,
+                            tool_infos.current_agent_step,
+                        )
                     )
                 # print(f"EMPTY CALL RECEIVED {tool_infos.node_id} with {tool_infos.current_agent_step} on stage {tool_infos.current_task_stage}")
                 continue
@@ -319,6 +345,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     out[tool_infos.node_id] = ToolStatus(
                         result=[False]*len(names),
                         planning_errors=[False]*len(names),
+                        error_descriptions=[""]*len(names),
                         stage_id= tool_infos.current_task_stage,
                         stage_success = StageSuccess.FAILED
                     )
@@ -361,8 +388,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             ts = ToolStatus(
                 result=[True],
                 planning_errors=[False],
+                error_descriptions=[""],
                 stage_id= tool_infos.current_task_stage,
-                stage_state = self.task_ref.get_stage_state(tool_infos.current_task_stage, tool_infos.current_agent_step),
+                stage_state = self.task_ref.get_stage_state(
+                    tool_infos.current_task_stage,
+                    tool_infos.current_agent_step,
+                ),
                 stage_success = StageSuccess.FINISH if result_dict["verdict"] else StageSuccess.ONGOING,
                 next_situation=init_situation,
                 reward=1 if result_dict["verdict"] else 0
@@ -381,8 +412,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 ts = ToolStatus(
                     result=[True],
                     planning_errors=[False],
+                    error_descriptions=[""],
                     stage_id= tool_infos.current_task_stage,
-                    stage_state = self.task_ref.get_stage_state(tool_infos.current_task_stage, tool_infos.current_agent_step),
+                    stage_state = self.task_ref.get_stage_state(
+                        tool_infos.current_task_stage,
+                        tool_infos.current_agent_step,
+                    ),
                     stage_success = StageSuccess.FAILED,
                     next_situation=init_situation,
                     reward=0

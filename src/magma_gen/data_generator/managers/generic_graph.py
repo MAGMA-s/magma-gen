@@ -393,7 +393,18 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
 
     def _build_status(self, status : ToolStatus, commander_node : RunningNodeType):
         action = commander_node.get_data()['action']
-        return build_model_return_from_executor(action, status.result, status.mess if status.mess else '')
+        status_dict = build_model_return_from_executor(
+            action,
+            status.result,
+            status.mess if status.mess else '',
+        )
+
+        # We keep stage-error descriptions in the status payload so recovery and
+        # coaching can distinguish environment uncertainty from planner errors.
+        # if any(status.error_descriptions):
+        #     status_dict["error_descriptions"] = status.error_descriptions
+
+        return status_dict
 
 
     def _build_history(self, current_time : float, old_query : Instruction, old_model_say : str, message_history : List[Dict]):
