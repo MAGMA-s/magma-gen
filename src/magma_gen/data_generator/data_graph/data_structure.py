@@ -13,6 +13,7 @@ class CoachingTrajectory:
     node : Union[CommanderNode,AgentNode]
     traj_id : List[int]
     original_memory : List[str]
+    error_descriptions : List[str] = field(default_factory=list, kw_only=True)
 
 @dataclass
 class WaitingTrajectory(CoachingTrajectory):

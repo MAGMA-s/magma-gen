@@ -78,7 +78,10 @@ class BaseNodeEndManager(ABC):
                 else:
                     if self.coaching_manager is not None and not self.deactivate_coaching:
                         #create an optimized data
-                        added = self.coaching_manager.add_non_optimal_trajectory(commander_node)
+                        added = self.coaching_manager.add_non_optimal_trajectory(
+                            commander_node,
+                            error_descriptions=status.error_descriptions,
+                        )
                         if added:
                             self.logger.info("Node %d sent to coaching for stage %d (Node stage %d)", commander_node.id, status.stage_id, commander_node.get_stage_id())
                             self.counter_manager.count_coaching_per_stage(status.stage_id)
@@ -121,12 +124,20 @@ class BaseNodeEndManager(ABC):
             
         # if failure   
         elif status.stage_success == StageSuccess.FAILED:
-            # Ici c'est des catastrhopiques failure. On pourrait essayer de faire une data en mode pourquoi ça a fail? Propose quelque chose d'autres.
             if self.coaching_manager is not None and not commander_node.coached_node and not self.deactivate_coaching:
                 if commander_node.got_a_planning_error():
-                    added = self.coaching_manager.add_planning_error_trajectory(commander_node, status_dict)
+                    added = self.coaching_manager.add_planning_error_trajectory(
+                        commander_node,
+                        status_dict,
+                        error_descriptions=status.error_descriptions,
+                    )
                 else:
-                    added = self.coaching_manager.add_failed_trajectory(commander_node, status.stage_id, exceeds=False)
+                    added = self.coaching_manager.add_failed_trajectory(
+                        commander_node,
+                        status.stage_id,
+                        exceeds=False,
+                        error_descriptions=status.error_descriptions,
+                    )
                 if added:
                     self.logger.info("Node %d sent to coaching for stage %d (Node stage %d)", commander_node.id, status.stage_id, commander_node.get_stage_id())
                     self.counter_manager.count_coaching_per_stage(status.stage_id)
@@ -139,9 +150,18 @@ class BaseNodeEndManager(ABC):
                 #no success and step exceed
                 if self.coaching_manager is not None and not commander_node.coached_node and not self.deactivate_coaching:
                     if commander_node.got_a_planning_error():
-                        added = self.coaching_manager.add_planning_error_trajectory(commander_node, status_dict)
+                        added = self.coaching_manager.add_planning_error_trajectory(
+                            commander_node,
+                            status_dict,
+                            error_descriptions=status.error_descriptions,
+                        )
                     else:
-                        added = self.coaching_manager.add_failed_trajectory(commander_node, status.stage_id, exceeds=True)
+                        added = self.coaching_manager.add_failed_trajectory(
+                            commander_node,
+                            status.stage_id,
+                            exceeds=True,
+                            error_descriptions=status.error_descriptions,
+                        )
                     if added:
                         self.logger.info("Node %d sent to coaching for stage %d (Node stage %d)", commander_node.id, status.stage_id, commander_node.get_stage_id())
                         self.counter_manager.count_coaching_per_stage(status.stage_id)

@@ -20,7 +20,12 @@ class SuboptimalCoaching(BaseCoach):
         super().__init__(shared_state)
         self.logger = logging.getLogger("SUB-OPTI COACH")
 
-    def add_non_optimal_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], stage_descriptions : List) -> Optional[WaitingTrajectory]:
+    def add_non_optimal_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            stage_descriptions : List,
+            error_descriptions: Optional[List[str]] = None,
+        ) -> Optional[WaitingTrajectory]:
         """
         Allows to pass a terminal node which end a trajectory in a non-optimal state.
         Return True if the trjaectory was added to the waiting list.
@@ -28,9 +33,17 @@ class SuboptimalCoaching(BaseCoach):
         """
 
         if isinstance(terminal_node, CommanderNode):
-            element = self._extract_trajectory_commander(terminal_node, stage_descriptions)
+            element = self._extract_trajectory_commander(
+                terminal_node,
+                stage_descriptions,
+                error_descriptions=error_descriptions,
+            )
         else:
-            element = self._extract_trajectory_agent(terminal_node, stage_descriptions)
+            element = self._extract_trajectory_agent(
+                terminal_node,
+                stage_descriptions,
+                error_descriptions=error_descriptions,
+            )
         
         # print(f"COACHING RECEPT {terminal_node.id} with {traj} / non_optimal_historic = {self.non_optimal_historic}")
         with self.thread_lock:
@@ -44,8 +57,12 @@ class SuboptimalCoaching(BaseCoach):
         return None
     
     def build_payload(self, waiting_traj : WaitingTrajectory, task_description : str) -> bool:
+        enriched_task_description = self._enrich_stage_description(
+            task_description,
+            waiting_traj.error_descriptions,
+        )
         payload = DiagnosticSubOptimalPayload(
-            task_description=task_description,
+            task_description=enriched_task_description,
             stage_instruction=waiting_traj.trajectory[0][1],
             stage_memory=waiting_traj.original_memory,
             trajectory=waiting_traj.trajectory,

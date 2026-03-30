@@ -89,7 +89,11 @@ class CoachingManager():
 
     ################ STARTING COACHING FUNCTION ######################
 
-    def add_non_optimal_trajectory(self, terminal_node : Union[CommanderNode, AgentNode]) -> bool:
+    def add_non_optimal_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            error_descriptions: Optional[List[str]] = None,
+        ) -> bool:
         """
         Allows to pass a terminal node which end a trajectory in a non-optimal state.
         Return True if the trjaectory was added to the waiting list.
@@ -102,10 +106,20 @@ class CoachingManager():
                 terminal_node.get_stage_id(),
             )
             return False
-        element = self.suboptimal_coach.add_non_optimal_trajectory(terminal_node, self._current_task_description["stages_description"])
+        element = self.suboptimal_coach.add_non_optimal_trajectory(
+            terminal_node,
+            self._current_task_description["stages_description"],
+            error_descriptions=error_descriptions,
+        )
         return self._add(element)
 
-    def add_failed_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], stage_id : int, exceeds : bool) -> bool:
+    def add_failed_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            stage_id : int,
+            exceeds : bool,
+            error_descriptions: Optional[List[str]] = None,
+        ) -> bool:
         """
         Launch a coaching for a failed trajectory node. 
         Currently supporting only 1-length traj on text-only stage.
@@ -117,10 +131,21 @@ class CoachingManager():
                 stage_id,
             )
             return False
-        element = self.failure_coach.add_failed_trajectory(terminal_node, stage_id, self._current_task_description["stages_description"], exceeds)
+        element = self.failure_coach.add_failed_trajectory(
+            terminal_node,
+            stage_id,
+            self._current_task_description["stages_description"],
+            exceeds,
+            error_descriptions=error_descriptions,
+        )
         return self._add(element)
     
-    def add_planning_error_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], status_dict : Dict):
+    def add_planning_error_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            status_dict : Dict,
+            error_descriptions: Optional[List[str]] = None,
+        ):
         """
         Send a trajectory to the recovery coaching system.
         Allows to generate alternative path to make the model recover from this bad state.
@@ -132,7 +157,11 @@ class CoachingManager():
                 terminal_node.get_stage_id(),
             )
             return False
-        element = self.recovery_coach.add_planner_error_trajectory(terminal_node, status_dict)
+        element = self.recovery_coach.add_planner_error_trajectory(
+            terminal_node,
+            status_dict,
+            error_descriptions=error_descriptions,
+        )
         return self._add(element)
         
     ######################

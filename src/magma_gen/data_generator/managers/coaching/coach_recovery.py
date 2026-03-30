@@ -51,7 +51,13 @@ class RecoveryCoaching(BaseCoach):
         return cpt, good_path, status
 
 
-    def add_planner_error_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], status_dict : Optional[Dict]):
+    def add_planner_error_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            status_dict : Optional[Dict],
+            error_descriptions: Optional[List[str]] = None,
+        ):
+        runtime_errors = self._normalize_error_descriptions(error_descriptions)
         failed_node = terminal_node.got_a_planning_error()
         if failed_node is None or failed_node.get_stage_id() != terminal_node.get_stage_id():
             raise RuntimeError("A node without planning error reached the Recovery Coach")
@@ -76,6 +82,7 @@ class RecoveryCoaching(BaseCoach):
                 traj_id=traj_id,
                 failed_node=failed_node,
                 original_memory=[],
+                error_descriptions=runtime_errors,
                 base_for_repeat=None,
                 status_dict=status_dict
             )        
@@ -87,6 +94,7 @@ class RecoveryCoaching(BaseCoach):
             failed_node=failed_node,
             traj_id=traj_id,
             original_memory=failed_node.get_situation().memory,
+            error_descriptions=runtime_errors,
             base_for_repeat=None,
             status_dict=json.loads(status)
         )
@@ -108,11 +116,13 @@ class RecoveryCoaching(BaseCoach):
         payload = BuildRepeatPayload(
             model_answer=waiting_traj.base_for_repeat if waiting_traj.base_for_repeat else {},
             status_return=waiting_traj.status_dict,
+            error_descriptions=waiting_traj.error_descriptions,
             id=waiting_traj.failed_node.get_id()
         )
         payload2 = InformUserPayload(
             status_return=waiting_traj.status_dict,
             is_dual_agent=isinstance(waiting_traj.node, CommanderNode),
+            error_descriptions=waiting_traj.error_descriptions,
             id=waiting_traj.failed_node.get_id()
         )
         self.shared_state.submit(payload, callback=self._on_repeat)

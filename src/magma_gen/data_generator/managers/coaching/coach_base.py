@@ -100,7 +100,29 @@ class BaseCoach():
         self.historic = []
         self.shared_state = shared_state
 
-    def _extract_trajectory_commander(self, terminal_node : CommanderNode, stages_description : List[Dict]) -> WaitingTrajectory:
+    def _normalize_error_descriptions(self, error_descriptions: Optional[List[str]]) -> List[str]:
+        if error_descriptions is None:
+            return []
+        return [desc.strip() for desc in error_descriptions if desc]
+
+    def _enrich_stage_description(self, stage_description: str, error_descriptions: Optional[List[str]]) -> str:
+        runtime_errors = self._normalize_error_descriptions(error_descriptions)
+        if len(runtime_errors) == 0:
+            return stage_description
+
+        bullet_list = "\n".join(f"- {desc}" for desc in runtime_errors)
+        return (
+            f"{stage_description}\n\n"
+            "Active environment errors for this trajectory:\n"
+            f"{bullet_list}"
+        )
+
+    def _extract_trajectory_commander(
+            self,
+            terminal_node : CommanderNode,
+            stages_description : List[Dict],
+            error_descriptions: Optional[List[str]] = None,
+        ) -> WaitingTrajectory:
         traj = [terminal_node.get_id()]
         traj_data = [("ACTION",str(terminal_node.get_data()['action']),True)]
         situ_parent = terminal_node.get_parent()
@@ -124,9 +146,20 @@ class BaseCoach():
             traj_data.insert(0, ("QUERY",situ_parent.get_situation().instruction.content, cur_stage))
             parent = situ_parent.get_parent()
             original_memory = situ_parent.get_situation().memory
-        return WaitingTrajectory(node=terminal_node, traj_id=traj, trajectory=traj_data, original_memory=original_memory)
+        return WaitingTrajectory(
+            node=terminal_node,
+            traj_id=traj,
+            trajectory=traj_data,
+            original_memory=original_memory,
+            error_descriptions=self._normalize_error_descriptions(error_descriptions),
+        )
     
-    def _extract_trajectory_agent(self, terminal_node : AgentNode, stages_description : List[Dict]) -> WaitingTrajectory:
+    def _extract_trajectory_agent(
+            self,
+            terminal_node : AgentNode,
+            stages_description : List[Dict],
+            error_descriptions: Optional[List[str]] = None,
+        ) -> WaitingTrajectory:
         traj = [terminal_node.get_id()]
         traj_data = [("ACTION",str(terminal_node.get_data()['action']), True)]
         situ_parent = terminal_node.get_parent()
@@ -148,4 +181,10 @@ class BaseCoach():
             traj_data.insert(0, ("QUERY",situ_parent.get_situation().instruction.content, cur_stage))
             original_memory = situ_parent.get_situation().memory
             parent = situ_parent.get_parent()
-        return WaitingTrajectory(node=terminal_node, traj_id=traj, trajectory=traj_data, original_memory=original_memory)
+        return WaitingTrajectory(
+            node=terminal_node,
+            traj_id=traj,
+            trajectory=traj_data,
+            original_memory=original_memory,
+            error_descriptions=self._normalize_error_descriptions(error_descriptions),
+        )

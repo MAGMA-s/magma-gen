@@ -151,11 +151,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         out = self._check_empty_tool()
         
         env_to_remove = []
-        soft_reset = []
+        soft_reset = [] # Soft reset allows to reset the env only after a failure of the verifier.
         env_state_dict : Dict = {}
 
         # Grouping env per current step
         groups = defaultdict(list)
+        # Checking env that are RUNNING (tool is being executed)
         for env_id, env_infos in env_snapshot.items():
 
             traj_to_compute = env_infos.compute_tool_results(obs)
@@ -166,14 +167,14 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     env_id
                 )
 
-                if env_infos.all_finished():
-                    if env_infos.is_full_error(): #All tools have fail (error in processing, bad robot name, full syntax errors)
-                        env_to_remove.append(env_id)
-                        soft_reset.append(False)
-                        results, mess, att_modif = env_infos.build_return()
+            if env_infos.all_finished():
+                if env_infos.is_full_error(): #All tools have fail (error in processing, bad robot name, full syntax errors)
+                    env_to_remove.append(env_id)
+                    soft_reset.append(False)
+                    results, mess, att_modif = env_infos.build_return()
                     ts = ToolStatus(
                         result=results,
-                        planning_errors=results,
+                        planning_errors=[not r for r in results], #the inverse of results,
                         stage_id=env_infos.current_task_stage,
                         error_descriptions=env_infos.get_error_descriptions(),
                         mess=mess,
@@ -193,7 +194,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         if groups:
             env_state_dict = self.env.get_state_dict().copy()
 
-        # Compute return status for finished env
+        # Compute return status for finished env (no tool in execution)
         for stage_id, env_ids in groups.items():
 
             init_situation = None
