@@ -18,7 +18,8 @@ class SuboptimalCoaching(BaseCoach):
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
-        self.logger = logging.getLogger("SUB-OPTI COACH")
+        self.logger = logging.getLogger("COACHING.SUBOPTIMAL")
+        self.current_request_node_id: Optional[int] = None
 
     def add_non_optimal_trajectory(
             self,
@@ -47,14 +48,15 @@ class SuboptimalCoaching(BaseCoach):
         
         # print(f"COACHING RECEPT {terminal_node.id} with {traj} / non_optimal_historic = {self.non_optimal_historic}")
         with self.thread_lock:
-            for precedent_coached_node in self.historic:
-                if precedent_coached_node in element.traj_id:
-                    # print(f"Node {terminal_node.id} skipped because {precedent_coached_node} was found in {traj}")
-                    break
-            else:
-                return element
+            if terminal_node.get_id() in self.historic:
+                self.logger.info(
+                    "Skipping non-optimal coaching for node=%d stage=%d because this exact node was already coached before",
+                    terminal_node.get_id(),
+                    terminal_node.get_stage_id(),
+                )
+                return None
 
-        return None
+        return element
     
     def build_payload(self, waiting_traj : WaitingTrajectory, task_description : str) -> bool:
         enriched_task_description = self._enrich_stage_description(
@@ -69,6 +71,7 @@ class SuboptimalCoaching(BaseCoach):
             dual_mode=isinstance(waiting_traj.node, CommanderNode),
             id=0
         )
+        self.current_request_node_id = waiting_traj.node.get_id()
         self.shared_state.submit(payload, callback=self._on_task_diagnostic)
         return True
     
@@ -158,11 +161,17 @@ class SuboptimalCoaching(BaseCoach):
         to_remove : List[CoachingTrajectory] = []
         waitings = self.shared_state.get_waiting_ids_view()
         for w in waitings:
-            if i in w.traj_id:
+            if self.current_request_node_id is not None and w.node.get_id() == self.current_request_node_id:
                 # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
                 to_remove.append(w)
 
-        self.logger.info("%d have removed %d from %d",self.fixed_node.get_id(),len(to_remove),len(waitings))
+        self.logger.info(
+            "Completed suboptimal coaching for fixed_node=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
+            self.fixed_node.get_id(),
+            len(to_remove) + 1,
+            len(to_remove),
+            len(waitings),
+        )
 
         self.shared_state.add_fixed_answer(FixedAnswer(
                 fixed_node=self.fixed_node,
@@ -174,4 +183,5 @@ class SuboptimalCoaching(BaseCoach):
 
         waitings = self.shared_state.get_waiting_ids_view()
         
-        self.historic.append(i)
+        if self.current_request_node_id is not None:
+            self.historic.append(self.current_request_node_id)

@@ -13,7 +13,7 @@ from magma_core.base.data_structures import (
     MultipleToolCall,
     SavedEnvData,
 )
-from magma_core.utils.global_utils import extract_env_state_val
+from magma_core.utils.global_utils import extract_env_state_val, merge_robot_articulations
 
 class EnvExecutionManager:
     """
@@ -131,7 +131,13 @@ class EnvExecutionManager:
         self.executing_envs[env_id].stage_log_start_idx=len(self.executing_envs[env_id].logs)
         self.executing_envs[env_id].error_state = {}
     
-    def tools_completed(self, env_ids : List[int], env_state : Dict, must_be_soft_reset : List[bool]):
+    def tools_completed(
+            self,
+            env_ids : List[int],
+            env_state : Dict,
+            must_be_soft_reset : List[bool],
+            robot_names: Optional[List[str]] = None,
+        ):
         """
         Allow to delete from current env the env at given id and to save their env_state.
         You can precise if you want to temporarly reset the env to the previous state it was before the tool execution (just randomizing robot pos)
@@ -149,9 +155,14 @@ class EnvExecutionManager:
 
             cleaned_env_state = extract_env_state_val(env_state, env_id)
             if must_be_soft_reset[i]: #Resetting the env to the state before tools execution, but keeping the articulation as it is.
-                articulation = cleaned_env_state['articulations']
+                articulation = cleaned_env_state.get('articulations', None)
                 cleaned_env_state = self.saved_env_data[tool_infos.source_id].env_state.copy()
-                cleaned_env_state['articulations'] = articulation
+                if articulation is not None:
+                    cleaned_env_state['articulations'], _ = merge_robot_articulations(
+                        cleaned_env_state.get('articulations', {}),
+                        articulation,
+                        [] if robot_names is None else robot_names,
+                    )
                 
             self.saved_env_data[tool_infos.node_id] = SavedEnvData(
                 env_state=cleaned_env_state,

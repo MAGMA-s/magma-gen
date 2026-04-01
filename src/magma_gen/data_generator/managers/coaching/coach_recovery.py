@@ -25,7 +25,7 @@ class RecoveryCoaching(BaseCoach):
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.results = []
-        self.logger = logging.getLogger("RECOVERY COACH")
+        self.logger = logging.getLogger("COACHING.RECOVERY")
 
     def _find_traj_error(self, failed_node : Union[CommanderNode, AgentNode], traj_id : List[int]) -> Tuple[int,Dict,str]:
         cpt, good_path, status = 0, {}, ""
@@ -62,15 +62,17 @@ class RecoveryCoaching(BaseCoach):
         if failed_node is None or failed_node.get_stage_id() != terminal_node.get_stage_id():
             raise RuntimeError("A node without planning error reached the Recovery Coach")
         
-        if failed_node.id in self.historic:
+        if terminal_node.get_id() in self.historic:
+            self.logger.info(
+                "Skipping recovery coaching for node=%d stage=%d because this exact node was already recovered before",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+            )
             return None
 
         traj_id = []
         n = terminal_node
-        stage = n.get_stage_id()
         while n is not None:
-            if stage == n.get_stage_id() and n.get_id() in self.historic:
-                return None #To avoid having infinite sequence in the same stage -> If we aready recover from the same stage in the trajectory, we stop.
             traj_id.append(n.get_id())
             n = n.get_last_commander_parent()
         
@@ -108,11 +110,18 @@ class RecoveryCoaching(BaseCoach):
             return out
         else:
             # we skip. That's means that a child has already repeated and it's not the trajectory we got.
+            self.logger.info(
+                "Skipping recovery coaching for node=%d stage=%d because a repeated child already exists outside the current trajectory (failed_node=%d traj=%s)",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+                failed_node.get_id(),
+                traj_id,
+            )
             return None
         
 
     def build_payload(self, waiting_traj : RecoverTrajectory) -> bool:
-        self.historic.append(waiting_traj.failed_node.id)
+        self.historic.append(waiting_traj.node.get_id())
         payload = BuildRepeatPayload(
             model_answer=waiting_traj.base_for_repeat if waiting_traj.base_for_repeat else {},
             status_return=waiting_traj.status_dict,
@@ -166,11 +175,18 @@ class RecoveryCoaching(BaseCoach):
         to_remove : List[CoachingTrajectory] = []
         waitings = self.shared_state.get_waiting_ids_view()
         for w in waitings:
-            if i in w.traj_id:
+            if w.node.get_id() == coaching_trajectory.node.get_id():
                 # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
                 to_remove.append(w)
 
-        self.logger.info("%d have removed %d from %d",coaching_trajectory.failed_node.get_id(),len(to_remove),len(waitings))
+        self.logger.info(
+            "Completed recovery coaching for failed_node=%d stage=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
+            coaching_trajectory.failed_node.get_id(),
+            coaching_trajectory.failed_node.get_stage_id(),
+            len(to_remove) + 1,
+            len(to_remove),
+            len(waitings),
+        )
 
         self.shared_state.add_fixed_answer(FixedAnswer(
                 fixed_node=coaching_trajectory.failed_node,
@@ -185,4 +201,4 @@ class RecoveryCoaching(BaseCoach):
             to_remove
         )
         
-        self.historic.append(i)
+        self.historic.append(coaching_trajectory.node.get_id())

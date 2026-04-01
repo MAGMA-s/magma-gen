@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Dict, List, Any, Tuple, cast, Union, Type
+from typing import Dict, List, Any, Tuple, cast, Union, Type, Optional
 from collections import OrderedDict, defaultdict
 from magma_core.base.tasks.base_task import BaseTask
 import torch, json
 from concurrent.futures import Future
 import threading
+import logging
 
 from magma_core.base.data_structures import (
     Log, ToolStatus, EmptyToolCall, StageSuccess, ToolCall,
@@ -36,6 +37,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
     tool_in_verif : Dict[int, Tuple[EmptyToolCall, int]] # Stock node that are waiting for the judgement + the number of retry. After 2 retry, just mark as failed.
     verif_lock = threading.Lock()
     tmp_verified_tool : Dict[int, ToolStatus] # Stock node which are received their judgement and waiting to be returned.
+    logger : logging.Logger
 
     def __init__(
             self,
@@ -52,6 +54,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         self.tmp_empty_tool = []
         self.tool_in_verif = {}
         self.tmp_verified_tool = {}
+        self.logger = logging.getLogger("EXECUTOR")
 
     def initialize(self, task_ref: BaseTask, build_first_stage: bool = True, obs_mode: str = "state_dict") -> DefaultEnv:
         self.env_execution_manager = EnvExecutionManager(self.nb_env)
@@ -144,6 +147,31 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         """
         return self.trajectory_converter.step(self.env_execution_manager.get_current_env_execution())
 
+    def _log_executor_end(
+        self,
+        node_id: int,
+        env_id: Optional[int],
+        current_step: int,
+        tool_status: ToolStatus,
+        origin: str,
+    ) -> None:
+        stage_success = tool_status.stage_success.name if tool_status.stage_success is not None else "NONE"
+        stage_state = tool_status.stage_state.name if tool_status.stage_state is not None else "NONE"
+        self.logger.info(
+            (
+                "Executor end origin=%s node=%d env=%s stage=%d step=%d "
+                "stage_success=%s stage_state=%s reward=%s"
+            ),
+            origin,
+            node_id,
+            env_id,
+            tool_status.stage_id,
+            current_step,
+            stage_success,
+            stage_state,
+            tool_status.reward,
+        )
+
     def verif_ended_tool(self, obs : Dict) -> Dict[int,ToolStatus]:
 
         env_snapshot = self.env_execution_manager.get_current_env_execution()
@@ -186,7 +214,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         error_state=env_infos.error_state,
                     )
                     out[env_infos.node_id] = ts
-                    # print(f"[EXECUTION] Node {env_infos.node_id} (env {env_id}) ends at {env_infos.current_agent_step} with {ts.stage_state}. Errors : {ts.mess}")
+                    self._log_executor_end(
+                        env_infos.node_id,
+                        env_id,
+                        env_infos.current_agent_step,
+                        ts,
+                        origin="full_error",
+                    )
                 else:
                     stage_id = env_infos.current_task_stage
                     groups[stage_id].append(env_id)
@@ -223,6 +257,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     env_to_remove.append(env_id)
                     soft_reset.append(False)
                     out[env_infos.node_id] = tool_status
+                    self._log_executor_end(
+                        env_infos.node_id,
+                        env_id,
+                        env_infos.current_agent_step,
+                        tool_status,
+                        origin="text_only_auto_fail",
+                    )
                 continue
 
 
@@ -284,8 +325,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 env_to_remove.append(env_id)
                 soft_reset.append(all(tool_status.planning_errors))
                 out[env_infos.node_id] = tool_status
-                # print(f"[EXECUTION] Node {env_infos.node_id} ends at {env_infos.current_agent_step} steps for stage {stage_id} with {tool_status.stage_success}. Reason : {tool_status.mess}")
-                # print(f"[EXECUTION] Node {env_infos.node_id} (env {env_id}) ends at {env_infos.current_agent_step} with {tool_status.stage_state}. Reason : {tool_status.mess}")
+                self._log_executor_end(
+                    env_infos.node_id,
+                    env_id,
+                    env_infos.current_agent_step,
+                    tool_status,
+                    origin="stage_verification",
+                )
             
             if env_stage_progression:
                 # Here we modify the env state for env which pass to the next stage. 
@@ -297,7 +343,12 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         if env_to_remove:
             if env_state_dict == {}:
                 env_state_dict = self.env.get_state_dict()
-            self.env_execution_manager.tools_completed(env_to_remove, env_state_dict, soft_reset)
+            self.env_execution_manager.tools_completed(
+                env_to_remove,
+                env_state_dict,
+                soft_reset,
+                robot_names=self.trajectory_converter.agents_name,
+            )
 
         return self.randomizer.traduce_end_gen(out) if self.randomized else out
 
@@ -329,6 +380,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                             tool_infos.current_agent_step,
                         )
                     )
+                self._log_executor_end(
+                    tool_infos.node_id,
+                    None,
+                    tool_infos.current_agent_step,
+                    out[tool_infos.node_id],
+                    origin="empty_tool_non_text_stage",
+                )
                 # print(f"EMPTY CALL RECEIVED {tool_infos.node_id} with {tool_infos.current_agent_step} on stage {tool_infos.current_task_stage}")
                 continue
             
@@ -349,6 +407,13 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         error_descriptions=[""]*len(names),
                         stage_id= tool_infos.current_task_stage,
                         stage_success = StageSuccess.FAILED
+                    )
+                    self._log_executor_end(
+                        tool_infos.node_id,
+                        None,
+                        tool_infos.current_agent_step,
+                        out[tool_infos.node_id],
+                        origin="text_only_with_action",
                     )
                     continue
 
@@ -407,9 +472,20 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             
             with self.verif_lock:
                 self.tmp_verified_tool[node_id] = ts
+            self._log_executor_end(
+                node_id,
+                None,
+                tool_infos.current_agent_step,
+                ts,
+                origin="judge_success",
+            )
         except:
             if nb_retry >= 2:
-                print(f"[EXECUTOR] Warn The judgement of node {node_id} returned a non-json. After {nb_retry}, Marking it as False.")
+                self.logger.warning(
+                    "The judgement of node %d returned a non-json after %d retries. Marking it as failed.",
+                    node_id,
+                    nb_retry,
+                )
                 ts = ToolStatus(
                     result=[True],
                     planning_errors=[False],
@@ -425,9 +501,20 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 )
                 with self.verif_lock:
                     self.tmp_verified_tool[node_id] = ts
+                    self._log_executor_end(
+                        node_id,
+                        None,
+                        tool_infos.current_agent_step,
+                        ts,
+                        origin="judge_non_json_final_failure",
+                    )
                     return
 
-            print(f"[EXECUTOR] Warn The judgement of node {node_id} returned a non-json. Retrying.")
+            self.logger.warning(
+                "The judgement of node %d returned a non-json. Retrying (%d/2).",
+                node_id,
+                nb_retry + 1,
+            )
             rule = self.task_ref.get_stage_rule(tool_infos.current_task_stage)
             if not rule:
                 raise RuntimeError(f"Empty rule whereas the stage is a textonly in {self.task_ref.name} for id {tool_infos.current_task_stage}")

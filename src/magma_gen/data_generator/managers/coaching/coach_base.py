@@ -65,6 +65,27 @@ class SharedCoachingState:
     def get_waiting_ids_view(self) -> List[CoachingTrajectory]:
         with self.shared_thread_lock:
             return [waiting for waiting in self.waiting_trajectory]
+
+    def get_waiting_trajectory_count(self) -> int:
+        with self.shared_thread_lock:
+            return len(self.waiting_trajectory)
+
+    def get_waiting_answer_count(self) -> int:
+        with self.shared_thread_lock:
+            return len(self.waiting_answer)
+
+    def get_pending_summary(self) -> tuple[int, bool, int]:
+        """
+        Return a compact snapshot of the coaching pipeline:
+        waiting trajectories, whether one is currently being coached, and
+        waiting answers that still need to be reinjected in the graph.
+        """
+        with self.shared_thread_lock:
+            return (
+                len(self.waiting_trajectory),
+                self.sended is not None,
+                len(self.waiting_answer),
+            )
         
     def force_stop_coaching(self):
         with self.shared_thread_lock:

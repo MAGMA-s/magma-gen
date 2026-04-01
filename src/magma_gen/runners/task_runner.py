@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from typing import Optional
+import json
 from .base_gen_runner import GenerationRunner
 
 from magma_scenarios import load_preset, load_definition
@@ -45,8 +46,8 @@ class GenerationTaskRunner(GenerationRunner):
         start_time = time.time()
         result = self._single_task_run(c_path, m_path)
         end_time = time.time() - start_time
-        print(result.to_dict())
-        print("Duration of the generation : ", end_time)
+        self.progress_logger.info("RESULT | %s", json.dumps(result.to_dict()))
+        self.progress_logger.info("RUN | duration_seconds=%.2f", end_time)
         self.end_process()
 
     

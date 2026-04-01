@@ -128,7 +128,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             try:
                 maj_mem = self._maj_memory(old_situation.memory, upd, old_situation.preserved_memory_indices)
             except Exception as e:
-                print(f"[MANAGER] Bad memory output : {e}")
+                self.logger.warning("Bad memory output while creating situation node from commander %d: %s", parent_node.get_id(), e)
                 continue
             
             # if override_instruction is None:
@@ -176,7 +176,10 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             try:
                 maj_mem = self._maj_memory(source_situation.memory, upd, source_situation.preserved_memory_indices)
             except Exception as e:
-                print("[MANAGER] Bad memory output - Impossible to create an incomplete tool")
+                self.logger.warning(
+                    "Bad memory output while creating additional situation node from commander %d",
+                    parent.get_id(),
+                )
                 continue
 
             _situation = source_situation.mix_with(
@@ -241,7 +244,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             upd = transform_memorizer_output_to_json(result)
             maj_mem = self._maj_memory(pend_update.old_situation.memory, upd, pend_update.old_situation.preserved_memory_indices)
         except Exception as e:
-            print(f"[GRAPH] Failed to compute a corrected memory for {i} : {e}")
+            self.logger.warning("Failed to compute a corrected memory for node %d: %s", i, e)
             return
         memorizer_node = MemorizerNode(
             parent=pend_update.parent,

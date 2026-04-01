@@ -3,7 +3,8 @@
 
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
-import os, json, logging
+import os, json, logging, time
+from collections import defaultdict
 
 from ..data_generator.data_graph import NodeResult
 from ..data_generator.managers import CoachingManager, CounterManager, BaseGraphManager, BaseNodeEndManager
@@ -40,6 +41,8 @@ class GenerationRunner(ABC):
     _task_description : Dict # The current task description
 
     output_path : str
+    logger : logging.Logger
+    progress_logger : logging.Logger
 
     def __init__(
         self,
@@ -57,14 +60,22 @@ class GenerationRunner(ABC):
         else:
             AgentCLS, GraphCLS, EndCLS = SingleAgentManager, SingleGraphManager, SingleNodeEndManager
 
-        setup_logging("output/debug.log",level=logging.INFO)
+        setup_logging("output/debug.log", level=logging.DEBUG)
+        self.logger = logging.getLogger("RUNNER")
+        self.progress_logger = logging.getLogger("PROGRESS")
 
         self.task_generator = TaskGenerator()
 
         #hardcoded for now
         # TODO: make a meta-worker which can allows multiple worker instance and queue in parrallel
         k = list(config.backends.keys())[0]
-        print(f"[MAGMA-GEN] Creating a worker to {config.backends[k].endpoint}")
+        self.progress_logger.info(
+            "RUN | worker=%s | mode=%s | branches=%d | max_launch_per_stage=%d",
+            config.backends[k].endpoint,
+            config.generate["mode"],
+            config.generate["nb_branch"],
+            config.generate["max_start_per_stage"],
+        )
         worker = LMWorker(config.backends[k])
 
         self.counter_manager = CounterManager(
@@ -120,6 +131,7 @@ class GenerationRunner(ABC):
         o = self.tools_executor.get_env_options(0)
 
         self._task_description = self.tools_executor.get_loaded_task_descriptions()
+        self._log_task_overview()
 
         if self.coaching_manager is not None:
             self.coaching_manager.set_descriptions(self._task_description, self.tools_executor.get_tools())
@@ -131,8 +143,10 @@ class GenerationRunner(ABC):
 
         update_waiting_env = False
         tool_calls = {}
+        last_progress_log = time.time()
+        progress_log_interval = 30.0
 
-        print(f"[DATA-GENERATOR] Starting! ")
+        self.progress_logger.info("RUN | generation_started")
         try:
             while True:
                 if update_waiting_env:
@@ -153,6 +167,7 @@ class GenerationRunner(ABC):
                     for node_id, tool_status in list(tools_ended.items()):
                         out = self.node_end_manager.node_ended(node_id,tool_status)
                         update_waiting_env = True
+                    self._log_grouped_completion_events()
                 else:
                     if not self.keep_alive():
                         break
@@ -168,12 +183,96 @@ class GenerationRunner(ABC):
                     # tool_calls = self._build_debug_tool_call({"default_system":{"press_button"}})
                     update_waiting_env = True
 
+                now = time.time()
+                if now - last_progress_log >= progress_log_interval:
+                    self.progress_logger.info(
+                        "STATUS | %s",
+                        self.counter_manager.format_all_stage_progress(
+                            len(self._task_description["stages_description"]),
+                            active_only=True,
+                        ),
+                    )
+                    last_progress_log = now
+
                 if self.tools_executor._gui:
                     self._env_ref.render_human()
         except KeyboardInterrupt as e:
-            print("[RUNNER] Interupted by User.")
+            self.progress_logger.info("EXIT | interrupted_by_user")
 
         return self.export(c_path,m_path)
+
+    def _log_task_overview(self):
+        task_ref = self.tools_executor.task_ref
+        total_stages = len(task_ref.stages)
+
+        self.progress_logger.info(
+            "RUN | task=%s | env=%s | total_stages=%d",
+            task_ref.name,
+            task_ref.env_id,
+            total_stages,
+        )
+
+        self.logger.info(
+            "Task overview name=%s class=%s env=%s total_stages=%d difficulty=%s",
+            task_ref.name,
+            task_ref.__class__.__name__,
+            task_ref.env_id,
+            total_stages,
+            task_ref.approximal_difficulty,
+        )
+        self.logger.info(
+            "Task description: %s",
+            self._task_description.get("task_description", ""),
+        )
+
+        for stage_id, stage in enumerate(task_ref.stages):
+            stage_description = self._task_description["stages_description"][stage_id]
+            instruction = stage_description.get("instruction", "")
+            if len(instruction) > 180:
+                instruction = instruction[:177] + "..."
+
+            composite_children = []
+            if hasattr(stage, "stages"):
+                composite_children = [
+                    child.stage.__class__.__name__ if hasattr(child, "stage") else child.__class__.__name__
+                    for child in getattr(stage, "stages")
+                ]
+
+            self.logger.info(
+                (
+                    "Stage overview id=%d class=%s instruction_class=%s empty_instruction=%s "
+                    "text_only=%s composite=%s target_steps=%s acceptance_steps=%s "
+                    "goal=%s instruction=%s composite_children=%s"
+                ),
+                stage_id,
+                stage.__class__.__name__,
+                stage.situation.instruction.__class__.__name__,
+                stage_description.get("empty_instruction"),
+                stage_description.get("text_only"),
+                len(stage_description.get("composite", [])) > 0,
+                getattr(stage, "target_steps", None),
+                getattr(stage, "acceptance_steps", None),
+                stage_description.get("goal_description", ""),
+                instruction,
+                composite_children,
+            )
+
+    def _log_grouped_completion_events(self):
+        completion_events = self.node_end_manager.pop_completion_events()
+        if len(completion_events) == 0:
+            return
+
+        grouped_events: Dict[tuple[int, str], list[int]] = defaultdict(list)
+        for event in completion_events:
+            grouped_events[(event.stage_id, event.route)].append(event.node_id)
+
+        for (stage_id, route), node_ids in sorted(grouped_events.items()):
+            self.progress_logger.info(
+                "DONE | stage=%d | route=%s | nodes=%s",
+                stage_id,
+                route,
+                node_ids,
+            )
     
     def export(self, c_path : str, m_path : str) -> NodeResult:
         
@@ -209,7 +308,7 @@ class GenerationRunner(ABC):
 
         # Verify that dual agent is still running
         if not self.agent_manager.still_running():
-            print("[RUNNER] The dual agent system is not running anymore.")
+            self.progress_logger.info("EXIT | reason=agent_manager_stopped")
             return False
         
         # graph + (dual agent - if the dual agent is doing an update we will see it here)
@@ -229,12 +328,22 @@ class GenerationRunner(ABC):
         all_done = self.counter_manager.all_stage_done(len(self._task_description["stages_description"]))
 
         if all_done:
-            print("[RUNNER] All stages marked as completed and finish. Exiting")
+            self.progress_logger.info(
+                "EXIT | reason=all_stages_done | %s",
+                self.counter_manager.format_all_stage_progress(
+                    len(self._task_description["stages_description"])
+                ),
+            )
             return False # All stages are completed
         
         # verifying how long the graph has failed to fetch novel datas
         if self.data_manager.get_number_of_empty_get() > 3: # At least 30s without successfull get
-            print("[RUNNER] No more possible trajectory to release after 3 attempt. Exiting")
+            self.progress_logger.info(
+                "EXIT | reason=no_more_releasable_trajectory | %s",
+                self.counter_manager.format_all_stage_progress(
+                    len(self._task_description["stages_description"])
+                ),
+            )
             return False
         
 

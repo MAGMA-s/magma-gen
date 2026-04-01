@@ -60,9 +60,24 @@ class DualNodeEndManager(BaseNodeEndManager):
         """
         for answer in coaching_answers:
             stage_id = answer.fixed_node.get_stage_id()
+            self.logger.info(
+                "Applying coaching result for node=%d stage=%d traj_solved=%d has_proposal=%s",
+                answer.fixed_node.get_id(),
+                stage_id,
+                answer.traj_solved,
+                answer.proposed_answer is not None,
+            )
 
             if answer.proposed_answer is None:
+                # The coaching attempt really happened, but it did not yield a
+                # reusable fix. It still consumes budget for this stage.
+                self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
                 self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved)
+                self.logger.info(
+                    "Coaching finished without reusable proposal for node=%d stage=%d",
+                    answer.fixed_node.get_id(),
+                    stage_id,
+                )
                 continue
 
             if isinstance(answer.fixed_node, CommanderNode):
@@ -119,6 +134,12 @@ class DualNodeEndManager(BaseNodeEndManager):
                 # print(f"RECEPT new coaching node {node_id} from {answer.fixed_node.id} at stage {stage_id} - removing {answer.traj_solved}")
                 s_node.add_child(n)
                 n.mark_as_special()
+                # The new commander node is the concrete output of the coaching
+                # attempt, so we tag it to attribute later successful
+                # descendants back to this exact attempt.
+                attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+                if attempt_id is not None:
+                    n.add_coaching_attempt_id(attempt_id)
                 self.coaching_pending.put(n)
 
                 pre_child_data = answer.add_params.get("pre_child",None)
@@ -144,6 +165,12 @@ class DualNodeEndManager(BaseNodeEndManager):
                 c_node = answer.fixed_node.get_parent()
                 m = MemorizerNode(c_node,answer.proposed_answer)
                 m.mark_as_coached()
+                # Memory-only coaching reuses the same commander node, so the
+                # new memorizer node becomes the anchor we inspect later when a
+                # descendant trajectory eventually succeeds.
+                attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+                if attempt_id is not None:
+                    m.add_coaching_attempt_id(attempt_id)
                 c_node.add_child(m)
                 child_situ = answer.fixed_node.child
                 if child_situ is not None:
@@ -160,6 +187,12 @@ class DualNodeEndManager(BaseNodeEndManager):
             self.logger.info("Node %d have been coached for stage %d", answer.fixed_node.get_id(), stage_id)
             try:
                 self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved) # We do this after to ensure that the node is added before to pending coaching
+                self.logger.info(
+                    "Coaching reinjection completed for node=%d stage=%d pending_coaching=%d",
+                    answer.fixed_node.get_id(),
+                    stage_id,
+                    self.counter_manager.get_coaching_budget(stage_id).pending,
+                )
             except:
                 self.logger.error("Error in stage counting for coaching. Deactivating coaching")
                 self.counter_manager.empty_all_coaching()
