@@ -3,7 +3,7 @@
 
 from typing import Dict, List, Optional, Union, TypeVar, Generic, Protocol
 from queue import Queue
-import threading, time, json
+import threading, time, json, logging
 from abc import ABC, abstractmethod
 from concurrent.futures import Future
 
@@ -49,10 +49,12 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
     counter_manager : CounterManager
     worker : LMWorker
     no_more_node_availaible : int # Stock if the last periodic get from counter was empty
+    logger : logging.Logger
 
     def __init__(self, counter_manager : CounterManager, ollama_worker : LMWorker, max_history_length : int) -> None:
         self.counter_manager = counter_manager
         self.worker = ollama_worker
+        self.logger = logging.getLogger("GRAPH")
         self.thread = threading.Thread(target=self._periodic_success_get, args=(10,), daemon=True)
         self.thread_running = True
         self.thread.start()
@@ -78,6 +80,7 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
                     # print("[GRAPH] Found no waiting success traj")
                 else:
                     self.no_more_node_availaible = 0
+                    self.logger.info("Received %d released success trajectories from the counter", len(new_trajs))
 
                 for traj in new_trajs:
 
@@ -90,6 +93,12 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
                     if traj.next_situation is None:
                         raise RuntimeError("A Success traj from the last stage have reached the creation of a new stage")
                     # print(f"[GRAPH] Found a success traj {traj.terminal_node.id} from {traj.traj_id} for stage {traj.terminal_node.stage_id}")
+                    self.logger.info(
+                        "Re-injecting success trajectory node=%d stage=%d towards next situation type=%s",
+                        traj.terminal_node.id,
+                        traj.terminal_node.stage_id,
+                        traj.next_situation.instruction.__class__.__name__,
+                    )
                     
                     if isinstance(traj.next_situation.instruction, TemplateInstruction):
                         payload = self._build_gen_payload(traj)
@@ -273,7 +282,7 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         if not self.thread_running:
             with self.exception_lock:
                 if self.thread_exception != None:
-                    print("[GRAPH] The Graph thread ended with error. Exiting")
+                    self.logger.error("The graph thread ended with an exception")
                     raise self.thread_exception
 
         if not self.pending.empty(): return True # there are nodes in pending
@@ -393,7 +402,18 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
 
     def _build_status(self, status : ToolStatus, commander_node : RunningNodeType):
         action = commander_node.get_data()['action']
-        return build_model_return_from_executor(action, status.result, status.mess if status.mess else '')
+        status_dict = build_model_return_from_executor(
+            action,
+            status.result,
+            status.mess if status.mess else '',
+        )
+
+        # We keep stage-error descriptions in the status payload so recovery and
+        # coaching can distinguish environment uncertainty from planner errors.
+        # if any(status.error_descriptions):
+        #     status_dict["error_descriptions"] = status.error_descriptions
+
+        return status_dict
 
 
     def _build_history(self, current_time : float, old_query : Instruction, old_model_say : str, message_history : List[Dict]):

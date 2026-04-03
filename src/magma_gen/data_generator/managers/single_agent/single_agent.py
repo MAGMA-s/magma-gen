@@ -20,12 +20,16 @@ class SingleAgentManager(BaseAgentManager):
         
         for c_node in pending_nodes:
             if c_node.is_bad():
-                print("[MANAGER] Bad commander from coaching!")
-                print(c_node.get_data())
+                self.logger.warning("Bad commander received from coaching for node %d: %s", c_node.get_id(), c_node.get_data())
                 continue
             valid_nodes.append(c_node)
 
         self.graph_manager.add_new_running_nodes(valid_nodes)
+        if valid_nodes:
+            self.progress_logger.info(
+                "WORK | coaching_resume | nodes=[%s]",
+                ", ".join(self._format_node_ref(node) for node in valid_nodes),
+            )
         
         # for c in commander_nodes:
         #     print(f"{c.get_id()} from {c.parent.get_id()} with step {c.get_level()}")
@@ -44,18 +48,13 @@ class SingleAgentManager(BaseAgentManager):
         # Stock IncompleteSituation nodes - Meaning that it's a transition between two steps.
 
         if not pending_nodes:
-            print("[MANAGER] Empty avoided")
-            
+            self.logger.debug("Pending extraction returned no node to send to the model")
             return {}
-        
-        s = ""
-        for p in pending_nodes:
-            if isinstance(p, AdditionalSituationNode):
-                s+= f"{p.get_id()}-stage{p.get_stage_id()}-add | "
-            else:
-                s+= f"{p.get_id()}-stage{p.get_stage_id()}-step{p.get_level()} | "
 
-        print("[MANAGER] Updating nodes : ", s)
+        self.progress_logger.info(
+            "WORK | model_batch | nodes=[%s]",
+            ", ".join(self._format_node_ref(node) for node in pending_nodes),
+        )
         start = time.time()
         
         t = self.tool_executor_ref.get_tools()
@@ -135,7 +134,10 @@ class SingleAgentManager(BaseAgentManager):
                     add_commander_nodes.append(n)
 
         if not commander_nodes and not add_commander_nodes:
-            print("[MANAGER] Empty avoided")
+            self.logger.warning(
+                "All model outputs were invalid for pending nodes %s",
+                [node.get_id() for node in pending_nodes],
+            )
             return {} #DANGEREUX CAR SI TOUT FAIL j'AI PLUS R POUR FINIR LE STEP.
         
         # ADD THEM TO RUNNING
@@ -145,5 +147,10 @@ class SingleAgentManager(BaseAgentManager):
         # for c in commander_nodes:
         #     print(f"{c.get_id()} from {c.parent.get_id()} with step {c.get_level()}")
 
-        print(f"[MANAGER] Updating of {[node.get_id() for node in pending_nodes]} done in {time.time()-start}s ! - Remaining {self.graph_manager.get_nb_remaining()} nodes")
+        self.logger.info(
+            "Updated pending nodes=%s in %.2fs. Remaining graph nodes=%d",
+            [node.get_id() for node in pending_nodes],
+            time.time() - start,
+            self.graph_manager.get_nb_remaining(),
+        )
         return {node.id: node.answer for node in commander_nodes} # type:ignore -- node.answer is a not BadCommander because only good are added to commander_nodes

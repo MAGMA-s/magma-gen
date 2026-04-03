@@ -54,6 +54,15 @@ class CoachingManager():
             return False
         return len(stages_description[stage_id].get("composite", [])) > 0
 
+    def _describe_coaching_type(self, waiting_traj: CoachingTrajectory) -> str:
+        if isinstance(waiting_traj, WaitingTrajectory):
+            return "suboptimal"
+        if isinstance(waiting_traj, FailedTrajectory):
+            return "failure"
+        if isinstance(waiting_traj, RecoverTrajectory):
+            return "recovery"
+        return waiting_traj.__class__.__name__
+
     def _periodic_coaching(self, interval : float):
         self.thread_running = True
         try:
@@ -63,7 +72,16 @@ class CoachingManager():
                     if not self.shared_state.someone_coaching():
                         waiting_traj = self.shared_state.get_for_coaching()
                         if not waiting_traj is None:
-                            self.logger.info("Start coaching for %d with %s",waiting_traj.node.id, waiting_traj.traj_id)
+                            waiting_count, _, waiting_answer_count = self.shared_state.get_pending_summary()
+                            self.logger.info(
+                                "Start coaching type=%s node=%d stage=%d traj=%s waiting=%d buffered_results=%d",
+                                self._describe_coaching_type(waiting_traj),
+                                waiting_traj.node.id,
+                                waiting_traj.node.get_stage_id(),
+                                waiting_traj.traj_id,
+                                waiting_count,
+                                waiting_answer_count,
+                            )
                             if isinstance(waiting_traj, WaitingTrajectory):
                                 self.suboptimal_coach.build_payload(waiting_traj, self._current_task_description["task_description"])
                             elif isinstance(waiting_traj, FailedTrajectory):
@@ -89,7 +107,11 @@ class CoachingManager():
 
     ################ STARTING COACHING FUNCTION ######################
 
-    def add_non_optimal_trajectory(self, terminal_node : Union[CommanderNode, AgentNode]) -> bool:
+    def add_non_optimal_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            error_descriptions: Optional[List[str]] = None,
+        ) -> bool:
         """
         Allows to pass a terminal node which end a trajectory in a non-optimal state.
         Return True if the trjaectory was added to the waiting list.
@@ -102,10 +124,27 @@ class CoachingManager():
                 terminal_node.get_stage_id(),
             )
             return False
-        element = self.suboptimal_coach.add_non_optimal_trajectory(terminal_node, self._current_task_description["stages_description"])
+        element = self.suboptimal_coach.add_non_optimal_trajectory(
+            terminal_node,
+            self._current_task_description["stages_description"],
+            error_descriptions=error_descriptions,
+        )
+        if element is None:
+            self.logger.info(
+                "Non-optimal coaching request not queued for node=%d stage=%d because no eligible trajectory was produced",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+            )
+            return False
         return self._add(element)
 
-    def add_failed_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], stage_id : int, exceeds : bool) -> bool:
+    def add_failed_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            stage_id : int,
+            exceeds : bool,
+            error_descriptions: Optional[List[str]] = None,
+        ) -> bool:
         """
         Launch a coaching for a failed trajectory node. 
         Currently supporting only 1-length traj on text-only stage.
@@ -117,10 +156,29 @@ class CoachingManager():
                 stage_id,
             )
             return False
-        element = self.failure_coach.add_failed_trajectory(terminal_node, stage_id, self._current_task_description["stages_description"], exceeds)
+        element = self.failure_coach.add_failed_trajectory(
+            terminal_node,
+            stage_id,
+            self._current_task_description["stages_description"],
+            exceeds,
+            error_descriptions=error_descriptions,
+        )
+        if element is None:
+            self.logger.info(
+                "Failure coaching request not queued for node=%d stage=%d exceeds=%s because no eligible trajectory was produced",
+                terminal_node.get_id(),
+                stage_id,
+                exceeds,
+            )
+            return False
         return self._add(element)
     
-    def add_planning_error_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], status_dict : Dict):
+    def add_planning_error_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            status_dict : Dict,
+            error_descriptions: Optional[List[str]] = None,
+        ):
         """
         Send a trajectory to the recovery coaching system.
         Allows to generate alternative path to make the model recover from this bad state.
@@ -132,16 +190,38 @@ class CoachingManager():
                 terminal_node.get_stage_id(),
             )
             return False
-        element = self.recovery_coach.add_planner_error_trajectory(terminal_node, status_dict)
+        element = self.recovery_coach.add_planner_error_trajectory(
+            terminal_node,
+            status_dict,
+            error_descriptions=error_descriptions,
+        )
+        if element is None:
+            self.logger.info(
+                "Recovery coaching request not queued for node=%d stage=%d because no eligible trajectory was produced",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+            )
+            return False
         return self._add(element)
         
     ######################
 
     def _add(self, element : Optional[CoachingTrajectory]) -> bool:
         if element is None:
+            self.logger.info("Coaching request produced no trajectory and was not queued")
             return False
 
         self.shared_state.add_novel_trajectory(element)
+        waiting_count, is_running, waiting_answer_count = self.shared_state.get_pending_summary()
+        self.logger.info(
+            "Queued coaching type=%s node=%d stage=%d waiting=%d running=%s buffered_results=%d",
+            self._describe_coaching_type(element),
+            element.node.get_id(),
+            element.node.get_stage_id(),
+            waiting_count,
+            is_running,
+            waiting_answer_count,
+        )
         if not self.thread_running:
             if self.thread_exception is not None:
                 raise self.thread_exception
@@ -159,7 +239,16 @@ class CoachingManager():
         """
         Return a list of recent fixed nodes
         """
-        return self.shared_state.get_waiting_answer()
+        answers = self.shared_state.get_waiting_answer()
+        if answers:
+            waiting_count, is_running, _ = self.shared_state.get_pending_summary()
+            self.logger.info(
+                "Retrieved %d completed coaching answers for reinjection (waiting=%d running=%s)",
+                len(answers),
+                waiting_count,
+                is_running,
+            )
+        return answers
     
     def has_pending_answer(self) -> bool:
         return self.shared_state.has_waiting_answer()

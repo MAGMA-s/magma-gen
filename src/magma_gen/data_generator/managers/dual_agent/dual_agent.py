@@ -56,6 +56,11 @@ class DualAgentManager(BaseAgentManager):
                 parent.add_child(node)
 
         self.graph_manager.add_new_running_nodes(valid_nodes)
+        if valid_nodes:
+            self.progress_logger.info(
+                "WORK | coaching_resume | nodes=[%s]",
+                ", ".join(self._format_node_ref(node) for node in valid_nodes),
+            )
         
         updated_node_id = []
 
@@ -63,7 +68,7 @@ class DualAgentManager(BaseAgentManager):
             updated_node_id.append(node.get_id())
             self.logger.info(f"Coaching update : {node.get_id()} from {node.parent.get_id()} with step {node.get_level()} at stage {node.get_stage_id()}")
 
-        print(f"[MANAGER] Updating of {updated_node_id} from coaching done")
+        self.logger.info("Coaching memory update completed for nodes=%s", updated_node_id)
         return {node.id: node.answer for node in valid_nodes} # type:ignore
     
     def _send_pending_to_model(self) -> Dict[int, CommanderAnswer]:
@@ -77,17 +82,13 @@ class DualAgentManager(BaseAgentManager):
         # Stock IncompleteSituation nodes - Meaning that it's a transition between two steps.
 
         if not pending_nodes:
-            print("[MANAGER] Empty avoided")
+            self.logger.debug("Pending extraction returned no node to send to the model")
             return {}
-        
-        s = ""
-        for p in pending_nodes:
-            if isinstance(p, AdditionalSituationNode):
-                s+= f"{p.get_id()}-stage{p.get_stage_id()}-add | "
-            else:
-                s+= f"{p.get_id()}-stage{p.get_stage_id()}-step{p.get_level()} | "
 
-        print("[MANAGER] Updating nodes : ", s)
+        self.progress_logger.info(
+            "WORK | model_batch | nodes=[%s]",
+            ", ".join(self._format_node_ref(node) for node in pending_nodes),
+        )
         start = time.time()
         
         t = self.tool_executor_ref.get_tools()
@@ -168,7 +169,10 @@ class DualAgentManager(BaseAgentManager):
                     add_commander_nodes.append(n)
 
         if not commander_nodes and not add_commander_nodes:
-            print("[MANAGER] Empty avoided")
+            self.logger.warning(
+                "All model outputs were invalid for pending nodes %s",
+                [node.get_id() for node in pending_nodes],
+            )
             return {} #DANGEREUX CAR SI TOUT FAIL j'AI PLUS R POUR FINIR LE STEP.
         
         b_think = []
@@ -233,6 +237,11 @@ class DualAgentManager(BaseAgentManager):
                 s = ""
             self.logger.info(f"{node.get_id()}{s} from {node.parent.get_id()} with step {node.get_level()} at stage {node.get_stage_id()}")
 
-        print(f"[MANAGER] Updating of {updated_node_id} done in {time.time()-start}s ! - Remaining {self.graph_manager.get_nb_remaining()} nodes")
+        self.logger.info(
+            "Updated pending nodes=%s in %.2fs. Remaining graph nodes=%d",
+            updated_node_id,
+            time.time() - start,
+            self.graph_manager.get_nb_remaining(),
+        )
         return {node.id: node.answer for node in commander_nodes} # type:ignore -- node.answer is a not BadCommander because only good are added to commander_nodes
             

@@ -5,13 +5,16 @@ from ...data_graph import StageStat, NodeResult
 from ...data_graph.dual_agent_node import SituationNode, CompleteSituationNode, MemorizerNode 
 
 from typing import List
+import logging
+
+logger = logging.getLogger("EXPORT")
 
 def compute_commander_return(situation : SituationNode, stage : int) -> NodeResult:
     returns = []
     for c in situation.childs:
         res = NodeResult()
         if len(c.childs) == 0:
-            print(f"[EXPORTER] Warning : Empty childs for Commander {c.id}")
+            logger.warning("Commander %d has no memorizer children during reward computation", c.id)
 
         if c.stage_end == 0 or c.stage_end == 3: # It's not a ending stage node or it's an additional
             child_results = [compute_memorizer_return(m, stage) for m in c.childs]

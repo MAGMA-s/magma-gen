@@ -5,10 +5,14 @@ from collections import defaultdict
 from typing import Dict, List, Optional, Union
 import threading
 import random
+import logging
+from dataclasses import dataclass
 
 from magma_core.base.data_structures import Situation, Instruction
-from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
+from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
+
+logger = logging.getLogger("COUNTER")
 
 def longest_common_prefix(a : List[int], b : List[int]):
     """
@@ -30,6 +34,7 @@ class FinishedTrajectory():
     optimal : bool
 
     traj_id : Optional[List[int]]
+    coaching_attempt_ids : Optional[set[int]]
 
     def __init__(
             self,
@@ -43,11 +48,17 @@ class FinishedTrajectory():
         self.terminal_node = terminal_node
         self.optimal = optimal
         self.traj_id = None
+        self.coaching_attempt_ids = None
 
     def get_traj_id(self) -> List[int]:
         if self.traj_id is None:
             self.traj_id = self._compute_traj_id()
         return self.traj_id
+
+    def get_coaching_attempt_ids(self) -> set[int]:
+        if self.coaching_attempt_ids is None:
+            self.coaching_attempt_ids = self._compute_coaching_attempt_ids()
+        return self.coaching_attempt_ids
 
     def _compute_traj_id(self) -> List[int]:
         if self.terminal_node.stage_end == 3: #Is additional, we skip the last node_id (because it's a dupplicate from the precedent steps)
@@ -73,10 +84,89 @@ class FinishedTrajectory():
 
         return traj
 
+    def _compute_coaching_attempt_ids(self) -> set[int]:
+        attempts = set()
+
+        if isinstance(self.terminal_node, AgentNode):
+            commander_parent = self.terminal_node
+            while commander_parent is not None:
+                attempts.update(commander_parent.get_coaching_attempt_ids())
+                commander_parent = commander_parent.get_last_commander_parent()
+            return attempts
+
+        commander_parent = self.terminal_node
+        while commander_parent is not None:
+            attempts.update(commander_parent.get_coaching_attempt_ids())
+
+            situation_parent = commander_parent.get_parent()
+            memorizer_parent = situation_parent.get_parent()
+            if isinstance(memorizer_parent, MemorizerNode):
+                attempts.update(memorizer_parent.get_coaching_attempt_ids())
+                commander_parent = memorizer_parent.get_parent()
+            else:
+                commander_parent = None
+
+        return attempts
+
 class RootTrajectory(FinishedTrajectory):
 
     def __init__(self) -> None:
         super().__init__(None, None, None, None)
+
+@dataclass(frozen=True)
+class CoachingBudgetSnapshot:
+    pending: int
+    completed: int
+    success: int
+    unproven: int
+
+
+@dataclass(frozen=True)
+class StageProgressSnapshot:
+    stage_id: int
+    running: int
+    pending: int
+    coaching: int
+    coaching_completed: int
+    coaching_success: int
+    coaching_unproven: int
+    additionals: int
+    optimal_success: int
+    acceptable_success: int
+    optimal_launched: int
+    acceptable_launched: int
+    has_completed_stage: bool
+    is_finish: bool
+
+    def buffered_success_total(self) -> int:
+        return self.optimal_success + self.acceptable_success
+
+    def launched_total(self) -> int:
+        return self.optimal_launched + self.acceptable_launched
+
+    def success_total(self) -> int:
+        # A stage completion counts both the success trajectories still buffered
+        # in the pool and the ones already extracted for continuation.
+        return self.buffered_success_total() + self.launched_total()
+
+    def has_started(self) -> bool:
+        return (
+            self.running > 0
+            or self.pending > 0
+            or self.coaching > 0
+            or self.additionals > 0
+            or self.success_total() > 0
+            or self.launched_total() > 0
+        )
+
+    def is_active(self) -> bool:
+        return (
+            self.running > 0
+            or self.pending > 0
+            or self.coaching > 0
+            or self.additionals > 0
+            or (self.has_started() and not self.has_completed_stage)
+        )
 
 class StageCounter:
 
@@ -84,6 +174,13 @@ class StageCounter:
     running : int #number in running (commander)
     pending : int #number in pending (situ)
     coaching : int # number of node in coaching node
+    coaching_completed : int # number of coaching attempts fully processed for this stage
+    coaching_success : int # number of processed coaching attempts that later reached a stage success
+
+    coaching_waiting_success : set[int]
+    # Global coaching attempt ids that have already been integrated in the
+    # graph and are still waiting to prove their usefulness with a later
+    # successful trajectory.
 
     # Specific for Additional edge-case
     additionals : Dict[int, List[FinishedTrajectory]] 
@@ -102,6 +199,9 @@ class StageCounter:
         self.running = 0
         self.pending = 0
         self.coaching = 0
+        self.coaching_completed = 0
+        self.coaching_success = 0
+        self.coaching_waiting_success = set()
         self.additionals = {}
         self.optimal_done = []
         self.optimal_suc = []
@@ -129,8 +229,21 @@ class StageCounter:
     def coaching_end(self, nb : int):
         self.coaching-=nb
         if self.coaching < 0:
-            print(f"nb={nb}, c={self.coaching+nb}")
-            raise RuntimeError("Reached a negative coaching nb")
+            raise RuntimeError(f"Reached a negative coaching nb after removing {nb}; previous={self.coaching+nb}")
+
+    def coaching_completed_add(self, attempt_id: Optional[int]):
+        self.coaching_completed += 1
+        if attempt_id is not None:
+            self.coaching_waiting_success.add(attempt_id)
+
+    def coaching_success_add(self, traj: FinishedTrajectory) -> int:
+        matched_attempts = traj.get_coaching_attempt_ids().intersection(self.coaching_waiting_success)
+        if len(matched_attempts) == 0:
+            return 0
+
+        self.coaching_waiting_success.difference_update(matched_attempts)
+        self.coaching_success += len(matched_attempts)
+        return len(matched_attempts)
         
     def additionals_end(self, node_id : int, traj : FinishedTrajectory) -> Optional[FinishedTrajectory]:
         if not node_id in self.additionals:
@@ -145,7 +258,10 @@ class StageCounter:
             if traj.terminal_node.get_data()['action'] == {}:
                 return traj
             
-        print(f"[COUNTING] Edge-case detected : An additional trajectory has lead to full bad answer. Pruning the trajectory : {node_id}")
+        logger.warning(
+            "Additional edge-case detected: all children of node %d led to bad answers. Pruning the trajectory.",
+            node_id,
+        )
         return None
 
     def additionals_add(self, node_id : int):
@@ -161,9 +277,29 @@ class StageCounter:
 
     def is_finish(self):
         return self.running == 0 and self.pending == 0 and self.coaching == 0 and len(self.additionals) == 0
+
+    def get_unproven_coaching(self) -> int:
+        # "Unproven" is the conservative V1 budget used to stop sending more
+        # nodes to coaching until previous attempts have shown value.
+        return self.coaching + self.coaching_completed - self.coaching_success
+
+    def get_coaching_budget(self) -> CoachingBudgetSnapshot:
+        return CoachingBudgetSnapshot(
+            pending=self.coaching,
+            completed=self.coaching_completed,
+            success=self.coaching_success,
+            unproven=self.get_unproven_coaching(),
+        )
     
     def to_str(self):
-        return f"run={self.running}, pen={self.pending}, coach={self.coaching}, addi={len(self.additionals)} - opti={len(self.optimal_done)+len(self.optimal_suc)}, accep={len(self.acceptable_done)+len(self.acceptable_suc)}"
+        coaching_budget = self.get_coaching_budget()
+        return (
+            f"run={self.running}, pen={self.pending}, coach={self.coaching}, "
+            f"coach_done={coaching_budget.completed}, coach_suc={coaching_budget.success}, "
+            f"coach_unproven={coaching_budget.unproven}, addi={len(self.additionals)} - "
+            f"opti={len(self.optimal_done)+len(self.optimal_suc)}, "
+            f"accep={len(self.acceptable_done)+len(self.acceptable_suc)}"
+        )
     
     def has_reach_max_capacity(self):
         return len(self.optimal_suc)+len(self.optimal_done)+len(self.acceptable_done)+len(self.acceptable_suc) >= self.MAX_LAUNCH*3
@@ -207,14 +343,20 @@ class CounterManager():
     max_launch : int
     child_counter : Dict[int,int]
     FORCED_ROOT_LAUNCH : int
+    next_coaching_attempt_id : int
+    logger : logging.Logger
+    progress_logger : logging.Logger
 
     def __init__(self, nb_branch : int, max_launch : int, dual_mode : bool) -> None:
         self.max_launch = max_launch
         self.DUAL_MODE = dual_mode
+        self.logger = logging.getLogger("COUNTER")
+        self.progress_logger = logging.getLogger("PROGRESS")
 
         self.per_stage_nb = defaultdict(lambda: StageCounter(max_launch, nb_branch))
         self.child_counter = defaultdict(int)
         self.FORCED_ROOT_LAUNCH = 0
+        self.next_coaching_attempt_id = 0
 
     ### FUNCTIONS TO ADD / REMOVE NODES FROM COUNTERS
 
@@ -247,6 +389,113 @@ class CounterManager():
             #     s+=f"\nStage {i} : {stag.coaching} {supp}"
             # print(s)
             self.per_stage_nb[stage_id].coaching_end(nb)
+
+    def get_coaching_budget(self, stage_id: int) -> CoachingBudgetSnapshot:
+        with self.counter_lock:
+            return self.per_stage_nb[stage_id].get_coaching_budget()
+
+    def _build_stage_progress_snapshot(
+        self,
+        stage_id: int,
+        counter: Optional[StageCounter],
+    ) -> StageProgressSnapshot:
+        if counter is None:
+            return StageProgressSnapshot(
+                stage_id=stage_id,
+                running=0,
+                pending=0,
+                coaching=0,
+                coaching_completed=0,
+                coaching_success=0,
+                coaching_unproven=0,
+                additionals=0,
+                optimal_success=0,
+                acceptable_success=0,
+                optimal_launched=0,
+                acceptable_launched=0,
+                has_completed_stage=False,
+                is_finish=False,
+            )
+
+        return StageProgressSnapshot(
+            stage_id=stage_id,
+            running=counter.running,
+            pending=counter.pending,
+            coaching=counter.coaching,
+            coaching_completed=counter.coaching_completed,
+            coaching_success=counter.coaching_success,
+            coaching_unproven=counter.get_unproven_coaching(),
+            additionals=len(counter.additionals),
+            optimal_success=len(counter.optimal_suc),
+            acceptable_success=len(counter.acceptable_suc),
+            optimal_launched=len(counter.optimal_done),
+            acceptable_launched=len(counter.acceptable_done),
+            has_completed_stage=counter.has_completed_stage(),
+            is_finish=counter.is_finish(),
+        )
+
+    def get_stage_progress(self, stage_id: int) -> StageProgressSnapshot:
+        with self.counter_lock:
+            return self._build_stage_progress_snapshot(
+                stage_id,
+                self.per_stage_nb.get(stage_id),
+            )
+
+    def get_all_stage_progress(self, total_nb_of_stage: Optional[int] = None) -> List[StageProgressSnapshot]:
+        with self.counter_lock:
+            if total_nb_of_stage is not None:
+                stage_ids = list(range(total_nb_of_stage))
+            else:
+                stage_ids = sorted(self.per_stage_nb.keys())
+            return [
+                self._build_stage_progress_snapshot(stage_id, self.per_stage_nb.get(stage_id))
+                for stage_id in stage_ids
+            ]
+
+    def format_stage_progress(self, stage_id: int) -> str:
+        snapshot = self.get_stage_progress(stage_id)
+        return (
+            f"s{stage_id} success={snapshot.success_total()}/{self.max_launch} "
+            f"pool={snapshot.buffered_success_total()} "
+            f"launched={snapshot.launched_total()} "
+            f"run={snapshot.running} pen={snapshot.pending} "
+            f"coach={snapshot.coaching} coach_done={snapshot.coaching_completed} "
+            f"coach_suc={snapshot.coaching_success}"
+        )
+
+    def format_all_stage_progress(
+        self,
+        total_nb_of_stage: Optional[int] = None,
+        active_only: bool = False,
+    ) -> str:
+        snapshots = self.get_all_stage_progress(total_nb_of_stage)
+        if active_only:
+            snapshots = [snapshot for snapshot in snapshots if snapshot.is_active()]
+        if len(snapshots) == 0:
+            return "no-active-stage" if active_only else "no-stage"
+        return " | ".join(
+            (
+                f"s{s.stage_id} {s.success_total()}/{self.max_launch} "
+                f"(pool={s.buffered_success_total()}, launched={s.launched_total()}, "
+                f"run={s.running}, pen={s.pending}, coach={s.coaching})"
+            )
+            for s in snapshots
+        )
+
+    def register_completed_coaching(self, stage_id: int, track_future_success: bool) -> Optional[int]:
+        with self.counter_lock:
+            attempt_id = None
+            if track_future_success:
+                attempt_id = self.next_coaching_attempt_id
+                self.next_coaching_attempt_id += 1
+            self.per_stage_nb[stage_id].coaching_completed_add(attempt_id)
+            self.logger.info(
+                "Registered completed coaching on stage %d track_future_success=%s attempt_id=%s",
+                stage_id,
+                track_future_success,
+                attempt_id,
+            )
+            return attempt_id
 
     def count_pending_per_stage(self, stage_id : int):
         with self.counter_lock:
@@ -292,6 +541,7 @@ class CounterManager():
             self.last_stage_id = None
             self.child_counter.clear()
             self.FORCED_ROOT_LAUNCH = 0
+            self.next_coaching_attempt_id = 0
 
     def mark_an_additional_node(self, stage_id : int, node_id : int):
         """
@@ -318,10 +568,22 @@ class CounterManager():
             else:
                 selected_traj = traj
 
-            if traj.optimal:
-                self.per_stage_nb[traj.terminal_node.stage_id].optimal_suc.append(selected_traj)
+            # The stage success is attributed after the trajectory is accepted
+            # into the success pool, so pruned additional branches do not count.
+            matched_coaching = self.per_stage_nb[selected_traj.terminal_node.stage_id].coaching_success_add(selected_traj)
+
+            if selected_traj.optimal:
+                self.per_stage_nb[selected_traj.terminal_node.stage_id].optimal_suc.append(selected_traj)
             else:
-                self.per_stage_nb[traj.terminal_node.stage_id].acceptable_suc.append(selected_traj)
+                self.per_stage_nb[selected_traj.terminal_node.stage_id].acceptable_suc.append(selected_traj)
+
+        self.logger.info(
+            "Accepted success trajectory node=%d stage=%d optimal=%s coaching_success_delta=%d",
+            selected_traj.terminal_node.get_id(),
+            selected_traj.terminal_node.stage_id,
+            selected_traj.optimal,
+            matched_coaching,
+        )
 
     def extract_news_success_trajectory(self) -> List[FinishedTrajectory]:
         """
@@ -427,6 +689,19 @@ class CounterManager():
         for idx in range(len(snapshot)):
             rest_needed = need_data[idx] - precedent_new
             if rest_needed > 0: # If this stage requires more data than the previous one has given
+                stage_summary = self.format_all_stage_progress(len(snapshot))
+                self.logger.info(
+                    "Stage %d is missing %d success trajectories. Current progress: %s",
+                    idx,
+                    rest_needed,
+                    stage_summary,
+                )
+                self.progress_logger.info(
+                    "RETRY | stage=%d missing=%d | %s",
+                    idx,
+                    rest_needed,
+                    self.format_all_stage_progress(len(snapshot), active_only=True),
+                )
 
                 if idx == 0:
                     if self.FORCED_ROOT_LAUNCH < 3:
@@ -434,6 +709,10 @@ class CounterManager():
                         n = 1
                         out.append(RootTrajectory())
                         self.FORCED_ROOT_LAUNCH+=1
+                        self.logger.info(
+                            "Relaunching root trajectory attempt=%d for stage 0",
+                            self.FORCED_ROOT_LAUNCH,
+                        )
                     else:
                         n=0
                 else:
@@ -467,6 +746,15 @@ class CounterManager():
         
         # if out:
         #     print(self.child_counter)
+
+        if len(out) > 0:
+            released = [
+                f"root"
+                if isinstance(traj, RootTrajectory)
+                else f"node={traj.terminal_node.get_id()}@s{traj.terminal_node.stage_id}"
+                for traj in out
+            ]
+            self.logger.info("Released %d trajectories for continuation: %s", len(out), released)
 
         return out
     

@@ -20,6 +20,7 @@ class BaseAgentManager(ABC):
 
     batch_actions : Dict[int, CommanderAnswer]
     logger : logging.Logger
+    progress_logger : logging.Logger
 
     # Reference
     tool_executor_ref : ToolsGenExecutor
@@ -37,6 +38,7 @@ class BaseAgentManager(ABC):
             max_update_size : int = 10,
         ):        
         self.logger = logging.getLogger("MANAGER")
+        self.progress_logger = logging.getLogger("PROGRESS")
         self.tool_executor_ref = tool_executor
         self.nb_branch = number_of_branch
         self.agents_container_url = server_address
@@ -74,8 +76,27 @@ class BaseAgentManager(ABC):
         except RequestException as e:
             raise Exception(f"[MagmaLLM] Request failed: {e}") from e
 
+        payload_size = 0
+        if len(payload) > 0:
+            first_value = next(iter(payload.values()))
+            if isinstance(first_value, list):
+                payload_size = len(first_value)
+            else:
+                payload_size = 1
+        self.logger.info(
+            "Container call mode=%s completed in %.2fs with payload_size=%d",
+            mode,
+            ti,
+            payload_size,
+        )
         return response.json()
 
+    def _format_node_ref(self, node) -> str:
+        suffix = ""
+        if node.__class__.__name__ == "AdditionalSituationNode":
+            suffix = "-add"
+        return f"{node.get_id()}@s{node.get_stage_id()}#step{node.get_level()}{suffix}"
+     
     def _periodic_computing_of_actions(self, interval : float = 5.0):
         self.thread_running = True
         try:
@@ -98,9 +119,9 @@ class BaseAgentManager(ABC):
                 else:
                     nodes = self.graph_manager.get_running_nodes_id()
                     if len(nodes) > 0:
-                        print("[MANAGER] Skip llm call. Still running : ", nodes)
+                        self.logger.info("Skipping model call because nodes are still running: %s", nodes)
                     else:
-                        print("[MANAGER] Skip llm call. Coaching, Counting or Curriculum in progress")
+                        self.logger.info("Skipping model call because coaching/counter updates are still in progress")
 
                 self.graph_manager.end_pending_updates()
                 elapsed = time.time() - start_time

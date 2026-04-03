@@ -4,11 +4,17 @@
 from ...data_graph import Node
 from ...data_graph.dual_agent_node import CommanderNode, CompleteSituationNode, SituationNode
 
-import json, os
+import json, os, logging
 from typing import List, Tuple
 
+logger = logging.getLogger("EXPORT")
+
 def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_folder_path : str, memorizer_folder_path : str):
-    print("starting export")
+    logger.info(
+        "Starting dual-agent export commander_folder=%s memorizer_folder=%s",
+        commander_folder_path,
+        memorizer_folder_path,
+    )
     saving_list : List[Tuple[int,Node]] = []
     c_id = 0
     m_id = 0
@@ -33,7 +39,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_f
                     
                 score = child.get_node_result()
                 if not score:
-                    print(child.to_string())
+                    logger.error("Missing score while exporting commander child: %s", child.to_string())
                     raise RuntimeError()
                 answers.append({
                     "data" : child.get_data(),
@@ -50,7 +56,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_f
             path = os.path.join(commander_folder_path, f"c{id}.json")
         elif isinstance(n, CommanderNode):
             if n.is_bad():
-                print("SHOULD NOT ARRIVE HERE")
+                logger.warning("Skipping bad commander node during export: %d", n.get_id())
                 continue
             
             data = {}
@@ -73,7 +79,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_f
                     
                 score = m_node.get_node_result()
                 if not score:
-                    print(m_node.to_string())
+                    logger.error("Missing score while exporting memorizer node: %s", m_node.to_string())
                     raise RuntimeError("No score found in the memorizer node")
                 # faut compute advantage
                 answers.append({

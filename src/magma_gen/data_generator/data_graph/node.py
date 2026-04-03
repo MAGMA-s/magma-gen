@@ -51,6 +51,14 @@ class NodeResult:
 
 class Node(ABC):
 
+    coaching_attempt_ids: set[int]
+
+    def __init__(self) -> None:
+        # Each node keeps the ids of the coaching attempts that created or
+        # materially altered it. Successful descendants can then attribute the
+        # later stage completion back to the right coaching attempt.
+        self.coaching_attempt_ids = set()
+
     @abstractmethod
     def add_child(self, node : Node):
         raise NotImplementedError()
@@ -83,6 +91,12 @@ class Node(ABC):
             return self.node_result
         else:
             return None
+
+    def add_coaching_attempt_id(self, attempt_id: int):
+        self.coaching_attempt_ids.add(attempt_id)
+
+    def get_coaching_attempt_ids(self) -> set[int]:
+        return self.coaching_attempt_ids.copy()
         
 class RunningNode(Node):
     id : int

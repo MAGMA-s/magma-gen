@@ -16,7 +16,8 @@ from .coach_base import BaseCoach
 class FailureCoaching(BaseCoach):
     """
     Failure case coaching.
-    Currently supporting only text-only and 1-length stage.
+    Currently supporting text-only failures and short single-agent action
+    failures.
 
     Allowing to propose a fixed version of the original data ensuring completion.
     """
@@ -26,13 +27,32 @@ class FailureCoaching(BaseCoach):
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
-        self.logger = logging.getLogger("FAILURE COACH")
+        self.logger = logging.getLogger("COACHING.FAILURE")
 
-    def add_failed_trajectory(self, terminal_node : Union[CommanderNode, AgentNode], stage_id : int, stages_description : List, exceeds : bool) -> Optional[FailedTrajectory]:
+    def add_failed_trajectory(
+            self,
+            terminal_node : Union[CommanderNode, AgentNode],
+            stage_id : int,
+            stages_description : List,
+            exceeds : bool,
+            error_descriptions: Optional[List[str]] = None,
+        ) -> Optional[FailedTrajectory]:
         set_of_constraints = []
         if not stages_description[stage_id]["text_only"]:
+            if isinstance(terminal_node, CommanderNode):
+                self.logger.info(
+                    "Skipping failure coaching for node=%d stage=%d because dual-agent action failure coaching is not implemented yet",
+                    terminal_node.get_id(),
+                    stage_id,
+                )
+                return None
             if exceeds:
-                return None # If we are exceding the number of steps without solving -> Nothing to coach Here.
+                self.logger.info(
+                    "Skipping failure coaching for node=%d stage=%d because exceeded action-stage failure coaching is not implemented yet",
+                    terminal_node.get_id(),
+                    stage_id,
+                )
+                return None
             # Specific coaching in case of instant catastrophic failure (breaking constraints, missing goals)
             for i in range(len(stages_description)):
                 if i >= stage_id:
@@ -41,27 +61,45 @@ class FailureCoaching(BaseCoach):
                     set_of_constraints.append(stages_description[i]["instruction"])
 
         if isinstance(terminal_node, CommanderNode):
-            element = self._extract_trajectory_commander(terminal_node, stages_description)
+            element = self._extract_trajectory_commander(
+                terminal_node,
+                stages_description,
+                error_descriptions=error_descriptions,
+            )
         else:
-            element = self._extract_trajectory_agent(terminal_node, stages_description)
+            element = self._extract_trajectory_agent(
+                terminal_node,
+                stages_description,
+                error_descriptions=error_descriptions,
+            )
 
         if len(element.traj_id) > 2:
-            return None #To do in future version
+            self.logger.info(
+                "Skipping failure coaching for node=%d stage=%d because multi-step failure coaching is not implemented yet (traj_len=%d traj=%s)",
+                terminal_node.get_id(),
+                stage_id,
+                len(element.traj_id),
+                element.traj_id,
+            )
+            return None
         
-        elif element.traj_id[0] != 0: # If it's the original situation, no limit
-            unknow = True
-            with self.thread_lock:
-                if element.traj_id[0] in self.historic:
-                    unknow = False
-            if not unknow: return None
+        with self.thread_lock:
+            if terminal_node.get_id() in self.historic:
+                self.logger.info(
+                    "Skipping failure coaching for node=%d stage=%d because this exact node was already coached before",
+                    terminal_node.get_id(),
+                    stage_id,
+                )
+                return None
 
         if stages_description[stage_id]["text_only"]:
-            return FailedTrajectory(
+                return FailedTrajectory(
                     node=terminal_node,
                     user_instruction=element.trajectory[0][1],
                     model_answer=terminal_node.get_data(),
                     traj_id=element.traj_id,
                     original_memory=element.original_memory,
+                    error_descriptions=element.error_descriptions,
                     stage_id = stage_id
                 )
         else:
@@ -71,14 +109,19 @@ class FailureCoaching(BaseCoach):
                 model_answer=terminal_node.get_data(),
                 traj_id=element.traj_id,
                 original_memory=set_of_constraints,
+                error_descriptions=element.error_descriptions,
                 stage_id = stage_id,
                 dual=isinstance(terminal_node, CommanderNode),
             )
     
     def build_payload(self, waiting_traj : FailedTrajectory, goal_description : str, tools : List) -> bool:
+        stage_description = self._enrich_stage_description(
+            goal_description,
+            waiting_traj.error_descriptions,
+        )
         if isinstance(waiting_traj, ActionFailedTrajectory):
             payload = DiagnosticFailure(
-                stage_description=goal_description,
+                stage_description=stage_description,
                 model_answer=waiting_traj.model_answer,
                 user_instruction=waiting_traj.user_instruction,
                 memory=waiting_traj.original_memory,
@@ -94,7 +137,7 @@ class FailureCoaching(BaseCoach):
             self.shared_state.submit(payload, callback=self._on_action_diagnostic)
         else:
             payload = FixTextOnlyStage(
-                stage_description=goal_description,
+                stage_description=stage_description,
                 model_answer=waiting_traj.model_answer,
                 user_instruction=waiting_traj.user_instruction,
                 memory=waiting_traj.original_memory,    
@@ -141,14 +184,20 @@ class FailureCoaching(BaseCoach):
             
         to_remove : List[CoachingTrajectory] = []
         waitings = []
-        if coached_traj.traj_id[0] !=0:
-            waitings = self.shared_state.get_waiting_ids_view()
-            for waiting in waitings:
-                if coached_traj.traj_id[0] == waiting.traj_id[0]:
-                    # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
-                    to_remove.append(waiting)
+        waitings = self.shared_state.get_waiting_ids_view()
+        for waiting in waitings:
+            if waiting.node.get_id() == coached_traj.node.get_id():
+                # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
+                to_remove.append(waiting)
 
-        self.logger.info("%d have removed %d from %d",coached_traj.node.get_id(),len(to_remove),len(waitings))
+        self.logger.info(
+            "Completed failure coaching for node=%d stage=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
+            coached_traj.node.get_id(),
+            coached_traj.stage_id,
+            len(to_remove) + 1,
+            len(to_remove),
+            len(waitings),
+        )
         self.current_payload = None
         self.shared_state.add_fixed_answer(FixedAnswer(
                 fixed_node=coached_traj.node,
@@ -162,4 +211,4 @@ class FailureCoaching(BaseCoach):
             to_remove
         )
        
-        self.historic.append(coached_traj.traj_id[0])
+        self.historic.append(coached_traj.node.get_id())

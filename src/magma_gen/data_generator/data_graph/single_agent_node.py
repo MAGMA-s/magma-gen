@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 from typing import List, Dict, Optional, Union
+import logging
 
 from .node import Node, RunningNode
 from magma_core.base.data_structures import Situation, CommanderAnswer, BadCommanderAnswer
+
+logger = logging.getLogger("NODE")
     
 class SituationNode(Node):
 
@@ -111,7 +114,7 @@ class AgentNode(RunningNode):
 
     def _build_model_answer(self, think : str, say : str, action : Union[str,Dict]) -> Union[CommanderAnswer, BadCommanderAnswer]:
         if isinstance(action, str): # Bad format
-            print("ERROR : Non json output by the model") 
+            logger.warning("Non-json commander action received for single-agent node id=%d", self.id)
             self.bad_answer = True
             return BadCommanderAnswer(think,say,action)
         self.bad_answer = False

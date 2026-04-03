@@ -4,11 +4,13 @@
 from ...data_graph import Node
 from ...data_graph.single_agent_node import CompleteSituationNode, SituationNode
 
-import json, os
+import json, os, logging
 from typing import List, Tuple
 
+logger = logging.getLogger("EXPORT")
+
 def export_data_from_graph(root_nodes : List[CompleteSituationNode], output_folder_path : str):
-    print("starting export")
+    logger.info("Starting single-agent export to %s", output_folder_path)
     saving_list : List[Tuple[int,Node]] = []
     c_id = 0
     for s_node in root_nodes:
@@ -36,7 +38,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], output_fold
 
                 score = child.get_node_result()
                 if not score:
-                    print(child.to_string())
+                    logger.error("Missing score while exporting single-agent child: %s", child.to_string())
                     raise RuntimeError("A node has no score")
                 d = child.get_data()
                 if "bad_answer" in d:
