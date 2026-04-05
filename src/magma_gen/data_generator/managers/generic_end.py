@@ -149,7 +149,7 @@ class BaseNodeEndManager(ABC):
         else :
             status_dict = self.graph_manager._build_status(status, commander_node)
 
-        if status.has_single_planning_errors():
+        if status.has_single_planner_error():
             commander_node.mark_a_planning_error()
  
         # print(commander_node.answer.to_dict())
