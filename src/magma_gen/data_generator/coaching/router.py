@@ -97,6 +97,44 @@ class CoachingRouter:
 
         return requests
 
+    def build_format_requests(
+        self,
+        terminal_node: Union[CommanderNode, AgentNode],
+    ) -> List[CoachingRequest]:
+        stage_id = terminal_node.get_stage_id()
+
+        if terminal_node.coached_node:
+            self.logger.info(
+                "Skipping format coaching request for node=%d stage=%d because it already comes from coaching",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return []
+
+        invalid_answer = terminal_node.get_data().get("bad_answer")
+        if invalid_answer is None:
+            self.logger.info(
+                "Skipping format coaching request for node=%d stage=%d because no malformed answer was found",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return []
+
+        return [
+            CoachingRequest(
+                focus=RepairFocus.FORMAT_FIX,
+                terminal_event=CoachingTerminalEvent.FORMAT_ERROR,
+                terminal_node=terminal_node,
+                target_node=terminal_node,
+                stage_id=stage_id,
+                traj_id=self._build_format_traj_id(terminal_node),
+                steps=[],
+                status_dict=None,
+                error_descriptions=[],
+                invalid_answer=invalid_answer,
+            )
+        ]
+
     def _is_composite_stage(self, stage_id: int) -> bool:
         return len(self._get_stage_description(stage_id).get("composite", [])) > 0
 
@@ -278,6 +316,9 @@ class CoachingRouter:
         terminal_event: CoachingTerminalEvent,
         focus: RepairFocus,
     ) -> bool:
+        if terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
+            return focus == RepairFocus.FORMAT_FIX
+
         if focus == RepairFocus.POST_INJECTION_RECOVERY:
             return False
         
@@ -285,3 +326,16 @@ class CoachingRouter:
             return False
 
         return True
+
+    def _build_format_traj_id(
+        self,
+        terminal_node: Union[CommanderNode, AgentNode],
+    ) -> List[int]:
+        traj = [terminal_node.get_id()]
+        parent = terminal_node.get_last_commander_parent()
+        while parent is not None:
+            if parent.stage_end != 0:
+                break
+            traj.insert(0, parent.get_id())
+            parent = parent.get_last_commander_parent()
+        return traj

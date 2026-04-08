@@ -187,7 +187,7 @@ def test_router_skips_multi_tool_trajectory() -> None:
     )
     router = _build_router()
 
-    request = router.build_request(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    request = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
 
     assert request is None
 
@@ -202,7 +202,7 @@ def test_router_targets_immediate_bad_call_before_no_action() -> None:
     )
     router = _build_router()
 
-    request = router.build_request(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)
+    request = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)[0]
 
     assert request is not None
     assert request.focus == RepairFocus.BAD_CALL_FIX
@@ -239,11 +239,11 @@ def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
     router = _build_router()
 
     nodes[0].mark_as_special()
-    request = router.build_request(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    request = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
     assert request is not None
 
     nodes[-1].mark_as_special()
-    blocked = router.build_request(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    blocked = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
     assert blocked is None
 
 

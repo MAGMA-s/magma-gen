@@ -8,6 +8,7 @@ from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
 from .coach_suboptimal import SuboptimalCoaching
 from .coach_failure import FailureCoaching
+from .coach_format import FormatCoaching
 from .coach_base import SharedCoachingState
 from .coach_structure import CoachingRequest, CoachingTerminalEvent
 from .router import CoachingRouter
@@ -26,12 +27,14 @@ class CoachingManager():
     # Coachs
     suboptimal_coach : SuboptimalCoaching
     failure_coach : FailureCoaching
+    format_coach : FormatCoaching
     active : bool
 
     def __init__(self, ollama_worker : LMWorker) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
         self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
         self.failure_coach = FailureCoaching(self.shared_state)
+        self.format_coach = FormatCoaching(self.shared_state)
         self.router = CoachingRouter()
         self.reset()
         self.logger = logging.getLogger("COACHING")
@@ -77,6 +80,12 @@ class CoachingManager():
                                     request,
                                     self._current_task_description["task_description"],
                                 )
+                            elif request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
+                                self.format_coach.build_payload(
+                                    request,
+                                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
+                                    self._tools,
+                                )
                             else:
                                 self.failure_coach.build_payload(
                                     request,
@@ -111,6 +120,20 @@ class CoachingManager():
         if len(requests) == 0:
             self.logger.info(
                 "No coaching request queued for node=%d stage=%d because no eligible request was produced",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+            )
+            return 0
+        return self._add_requests(requests)
+
+    def enqueue_format_node(
+        self,
+        terminal_node: Union[CommanderNode, AgentNode],
+    ) -> int:
+        requests = self.router.build_format_requests(terminal_node)
+        if len(requests) == 0:
+            self.logger.info(
+                "No format coaching request queued for node=%d stage=%d because no eligible request was produced",
                 terminal_node.get_id(),
                 terminal_node.get_stage_id(),
             )

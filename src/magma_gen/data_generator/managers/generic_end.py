@@ -154,7 +154,7 @@ class BaseNodeEndManager(ABC):
     ) -> None:
         """
         Force the exceed of a trajectory in case of two consecutively bad call.
-        It will be handled by the coach to create one corrective answer and one recovery answer
+        It will be handled by the coach to create one corrective answer and one recovery answer.
         """
         if not status.has_single_error_flag(ToolErrorFlag.BAD_CALL):
             return
@@ -201,6 +201,25 @@ class BaseNodeEndManager(ABC):
         if added > 0:
             self._mark_node_sent_to_coaching(commander_node, stage_id, added)
         return added
+
+    def try_enqueue_format_coaching(self, commander_node: Any) -> int:
+        stage_id = commander_node.get_stage_id()
+        if not self._can_send_to_coaching(commander_node, stage_id):
+            return 0
+
+        added = self.coaching_manager.enqueue_format_node(  # type: ignore[union-attr]
+            commander_node,
+        )
+        if added > 0:
+            self._mark_node_sent_to_coaching(commander_node, stage_id, added)
+        return added
+
+    def _is_valid_coaching_proposal(self, proposed_answer: Optional[Dict[str, Any]]) -> bool:
+        if proposed_answer is None:
+            return False
+        if proposed_answer.get("think") is None or proposed_answer.get("say") is None:
+            return False
+        return isinstance(proposed_answer.get("action"), dict)
 
     @abstractmethod
     def has_coaching_pending(self) -> bool:

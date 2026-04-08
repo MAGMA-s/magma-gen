@@ -11,6 +11,7 @@ class CoachingTerminalEvent(Enum):
     FAILURE = "failure"
     NO_ACTION = "no_action"
     EXCEEDED = "exceeded"
+    FORMAT_ERROR = "format_error"
 
 class RepairFocus(Enum):
     GENERIC_DIVERGENCE = "generic_divergence"
@@ -19,6 +20,7 @@ class RepairFocus(Enum):
     POST_INJECTION_RECOVERY = "post_injection_recovery"
     TEXT_ONLY_REWRITE = "text_only_rewrite"
     MISSING_ACTION_FIX = "missing_action_fix"
+    FORMAT_FIX = "format_fix"
 
 
 @dataclass
@@ -58,6 +60,7 @@ class CoachingRequest:
     steps: list[TrajectoryStep]
     status_dict: Optional[dict[str, Any]]
     error_descriptions: list[str] = field(default_factory=list)
+    invalid_answer: Optional[Any] = None
 
     @property
     def node(self) -> "RunningNode":
