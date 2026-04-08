@@ -187,9 +187,9 @@ def test_router_skips_multi_tool_trajectory() -> None:
     )
     router = _build_router()
 
-    request = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
-    assert request is None
+    assert requests == []
 
 
 def test_router_targets_immediate_bad_call_before_no_action() -> None:
@@ -228,6 +228,48 @@ def test_router_returns_multiple_bad_call_requests_for_failure() -> None:
     assert [request.target_node for request in requests] == [nodes[0], nodes[1]]
 
 
+def test_router_returns_bad_call_requests_for_exceeded() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            _make_summary(
+                ToolErrorFlag.BAD_CALL,
+                result=False,
+                stage_state=StageState.EXCEEDED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+
+    assert [request.focus for request in requests] == [
+        RepairFocus.BAD_CALL_FIX,
+        RepairFocus.BAD_CALL_RECOVERY,
+    ]
+    assert [request.target_node for request in requests] == [nodes[0], nodes[1]]
+
+
+def test_router_skips_exceeded_without_bad_call() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE, result=True),
+            _make_summary(
+                ToolErrorFlag.PLANNER_ERROR,
+                result=False,
+                stage_state=StageState.EXCEEDED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+
+    assert requests == []
+
+
 def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}],
@@ -243,8 +285,8 @@ def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
     assert request is not None
 
     nodes[-1].mark_as_special()
-    blocked = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
-    assert blocked is None
+    blocked = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    assert blocked == []
 
 
 def test_generic_end_attaches_step_summary_and_classifies_failure() -> None:

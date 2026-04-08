@@ -268,7 +268,12 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.NO_ACTION:
             out.append((RepairFocus.MISSING_ACTION_FIX, terminal_step.node))
 
-        if out: return out
+        if out:
+            return out
+
+        if terminal_event == CoachingTerminalEvent.EXCEEDED:
+            # todo : Handle error injection case
+            return []
 
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
 
@@ -323,7 +328,10 @@ class CoachingRouter:
             return False
         
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
-            return False
+            return focus in {
+                RepairFocus.BAD_CALL_FIX,
+                RepairFocus.BAD_CALL_RECOVERY,
+            }
 
         return True
 
