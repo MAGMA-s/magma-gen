@@ -7,7 +7,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 import threading
 
-from magma_gen.data_generator.managers.coaching.coaching import CoachingManager
+from magma_gen.data_generator.coaching.coaching import CoachingManager
 from magma_gen.data_generator.managers.counter import CounterManager
 from magma_gen.data_generator.managers.generic_graph import BaseGraphManager
 from magma_gen.data_generator.data_graph import FixedAnswer
