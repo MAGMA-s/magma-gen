@@ -118,6 +118,7 @@ class SuboptimalCoaching(BaseCoach):
     
     def _on_correction(self, fut : Future):
         i, result = fut.result()
+        request = self.shared_state.get_sended_view()
 
         try:
             new_answer = extract_json_from_answer(result, "CORRECTED_ANSWER")
@@ -131,8 +132,13 @@ class SuboptimalCoaching(BaseCoach):
         to_remove : List[CoachingRequest] = []
         waitings = self.shared_state.get_waiting_ids_view()
         for w in waitings:
-            if self.current_request_node_id is not None and w.terminal_node.get_id() == self.current_request_node_id:
-                # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
+            if (
+                self.current_request_node_id is not None
+                and w.terminal_node.get_id() == self.current_request_node_id
+                and w.target_node.get_id() == request.target_node.get_id()
+                and w.focus == request.focus
+                and w.terminal_event == request.terminal_event
+            ):
                 to_remove.append(w)
 
         self.logger.info(

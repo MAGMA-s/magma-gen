@@ -23,13 +23,13 @@ class CoachingRouter:
     def set_descriptions(self, desc: Dict) -> None:
         self._current_task_description = desc
 
-    def build_request(
+    def build_requests(
         self,
         terminal_node: Union[CommanderNode, AgentNode],
         terminal_event: CoachingTerminalEvent,
         status_dict: Optional[Dict],
         error_descriptions: Optional[List[str]] = None,
-    ) -> Optional[CoachingRequest]:
+    ) -> List[CoachingRequest]:
         stage_id = terminal_node.get_stage_id()
 
         if terminal_node.coached_node:
@@ -38,7 +38,7 @@ class CoachingRouter:
                 terminal_node.get_id(),
                 stage_id,
             )
-            return None
+            return []
 
         if self._is_composite_stage(stage_id):
             self.logger.info(
@@ -46,7 +46,7 @@ class CoachingRouter:
                 terminal_node.get_id(),
                 stage_id,
             )
-            return None
+            return []
 
         steps = self._extract_steps(terminal_node)
         if steps is None or len(steps) == 0:
@@ -55,7 +55,7 @@ class CoachingRouter:
                 terminal_node.get_id(),
                 stage_id,
             )
-            return None
+            return []
 
         if not self._is_single_tool_trajectory(steps):
             self.logger.info(
@@ -63,31 +63,39 @@ class CoachingRouter:
                 terminal_node.get_id(),
                 stage_id,
             )
-            return None
+            return []
 
-        focus, target_node = self._diagnose(steps, terminal_event)
+        requests: List[CoachingRequest] = []
+        sanitized_errors = [
+            desc.strip() for desc in (error_descriptions or []) if desc and desc.strip()
+        ]
+        traj_id = [step.node.get_id() for step in steps if step.in_current_stage]
+        for focus, target_node in self._diagnose(steps, terminal_event):
+            if not self._is_supported(terminal_event, focus):
+                self.logger.info(
+                    "Skipping coaching request for node=%d stage=%d because event=%s focus=%s is not implemented yet",
+                    terminal_node.get_id(),
+                    stage_id,
+                    terminal_event.value,
+                    focus.value,
+                )
+                continue
 
-        if not self._is_supported(terminal_event, focus):
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because family=%s focus=%s is not implemented yet",
-                terminal_node.get_id(),
-                stage_id,
-                terminal_event.value,
-                focus.value,
+            requests.append(
+                CoachingRequest(
+                    focus=focus,
+                    terminal_event=terminal_event,
+                    terminal_node=terminal_node,
+                    target_node=target_node,
+                    stage_id=stage_id,
+                    traj_id=traj_id,
+                    steps=steps,
+                    status_dict=status_dict,
+                    error_descriptions=sanitized_errors,
+                )
             )
-            return None
 
-        return CoachingRequest(
-            focus=focus,
-            terminal_event=terminal_event,
-            terminal_node=terminal_node,
-            target_node=target_node,
-            stage_id=stage_id,
-            traj_id=[step.node.get_id() for step in steps if step.in_current_stage],
-            steps=steps,
-            status_dict=status_dict,
-            error_descriptions=[desc.strip() for desc in (error_descriptions or []) if desc and desc.strip()],
-        )
+        return requests
 
     def _is_composite_stage(self, stage_id: int) -> bool:
         return len(self._get_stage_description(stage_id).get("composite", [])) > 0
@@ -207,42 +215,29 @@ class CoachingRouter:
         terminal_step = current_stage_steps[-1]
         stage_description = self._get_stage_description(terminal_step.node.get_stage_id())
 
-        if terminal_event == CoachingTerminalEvent.NO_ACTION:
-            return [(RepairFocus.MISSING_ACTION_FIX, terminal_step.node)]
-
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+        out: List[Tuple[RepairFocus, Node]] = []
+        error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
         
-        if terminal_event == CoachingTerminalEvent.EXCEEDED:
-            error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
-            out = []
-            if recovery_node is not None:
-                out.append((RepairFocus.BAD_CALL_RECOVERY, recovery_node))
-            if error_node is not None:
-                out.append((RepairFocus.BAD_CALL_FIX, error_node))
-            
-            if out: return out
-            #TODO: Decide how to handle injection error here.
+        if error_node is not None:
+            out.append((RepairFocus.BAD_CALL_FIX, error_node))
+        if recovery_node is not None:
+            out.append((RepairFocus.BAD_CALL_RECOVERY, recovery_node))
+            # no return because we can combine bad call correction with 
 
-        if terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
-            error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
-            out = []
-            if recovery_node is not None:
-                out.append((RepairFocus.BAD_CALL_RECOVERY, recovery_node))
-            if error_node is not None:
-                out.append((RepairFocus.BAD_CALL_FIX, error_node))
-            
-            if out: return out
-            # Here we suppose that a suboptimal with injection but no bad call
-            # is good. So we need to think about this case here.        
+        if terminal_event == CoachingTerminalEvent.NO_ACTION:
+            out.append((RepairFocus.MISSING_ACTION_FIX, terminal_step.node))
+
+        if out: return out
 
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
 
     def _get_immediate_bad_call_target(
         self,
         current_stage_steps: List[TrajectoryStep],
-    ) -> Tuple[Optional[RunningNode],Optional[RunningNode]]:
+    ) -> Tuple[Optional[RunningNode], Optional[RunningNode]]:
         error_step = None
         recover_step = None
         next_loop_break = False
@@ -280,13 +275,13 @@ class CoachingRouter:
 
     def _is_supported(
         self,
-        family: CoachingTerminalEvent,
+        terminal_event: CoachingTerminalEvent,
         focus: RepairFocus,
     ) -> bool:
-        if focus == RepairFocus.BAD_CALL_FIX or focus == RepairFocus.POST_INJECTION_RECOVERY:
+        if focus == RepairFocus.POST_INJECTION_RECOVERY:
             return False
         
-        if family == CoachingTerminalEvent.EXCEEDED:
+        if terminal_event == CoachingTerminalEvent.EXCEEDED:
             return False
 
         return True

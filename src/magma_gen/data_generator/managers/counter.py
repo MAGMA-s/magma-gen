@@ -223,8 +223,10 @@ class StageCounter:
     def pending_add(self):
         self.pending+=1
 
-    def coaching_add(self):
-        self.coaching+=1
+    def coaching_add(self, nb : int = 1):
+        if nb < 0:
+            raise RuntimeError(f"Trying to add a negative number of coaching requests: {nb}")
+        self.coaching += nb
 
     def coaching_end(self, nb : int):
         self.coaching-=nb
@@ -365,7 +367,7 @@ class CounterManager():
             for stage_id in self.per_stage_nb.keys():
                 self.per_stage_nb[stage_id].coaching = 0
 
-    def count_coaching_per_stage(self, stage_id : int):
+    def count_coaching_per_stage(self, stage_id : int, nb : int = 1):
         with self.counter_lock:
             # s = "== ADD =="
             # for i, stag in self.per_stage_nb.items():
@@ -375,7 +377,7 @@ class CounterManager():
             #         supp = ""
             #     s+=f"\nStage {i} : {stag.coaching} {supp}"
             # print(s)
-            self.per_stage_nb[stage_id].coaching_add()
+            self.per_stage_nb[stage_id].coaching_add(nb)
             
 
     def del_coaching_per_stage(self, stage_id : int, nb : int):

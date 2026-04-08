@@ -8,9 +8,8 @@ from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
 from .coach_suboptimal import SuboptimalCoaching
 from .coach_failure import FailureCoaching
-from .coach_recovery import RecoveryCoaching
 from .coach_base import SharedCoachingState
-from .coach_structure import CoachingFamily, CoachingRequest, CoachingTerminalEvent
+from .coach_structure import CoachingRequest, CoachingTerminalEvent
 from .router import CoachingRouter
 
 from typing import Dict, List, Optional, Union
@@ -27,15 +26,12 @@ class CoachingManager():
     # Coachs
     suboptimal_coach : SuboptimalCoaching
     failure_coach : FailureCoaching
-    recovery_coach : RecoveryCoaching
-
     active : bool
 
     def __init__(self, ollama_worker : LMWorker) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
         self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
         self.failure_coach = FailureCoaching(self.shared_state)
-        self.recovery_coach = RecoveryCoaching(self.shared_state)
         self.router = CoachingRouter()
         self.reset()
         self.logger = logging.getLogger("COACHING")
@@ -54,7 +50,7 @@ class CoachingManager():
         self.router.set_descriptions(desc)
 
     def _describe_coaching_type(self, request: CoachingRequest) -> str:
-        return f"{request.family.value}:{request.focus.value}"
+        return f"{request.terminal_event.value}:{request.focus.value}"
 
     def _periodic_coaching(self, interval : float):
         self.thread_running = True
@@ -76,7 +72,7 @@ class CoachingManager():
                                 waiting_count,
                                 waiting_answer_count,
                             )
-                            if request.family == CoachingFamily.SUBOPTIMAL:
+                            if request.terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
                                 self.suboptimal_coach.build_payload(
                                     request,
                                     self._current_task_description["task_description"],
@@ -87,7 +83,6 @@ class CoachingManager():
                                     self._current_task_description["stages_description"][request.stage_id]["goal_description"],
                                     self._tools,
                                     self._current_task_description["stages_description"],
-                                    recovery_helper=self.recovery_coach,
                                 )
 
                 elapsed = time.time() - start_time
@@ -106,41 +101,45 @@ class CoachingManager():
         terminal_event: CoachingTerminalEvent,
         status_dict: Optional[Dict] = None,
         error_descriptions: Optional[List[str]] = None,
-    ) -> bool:
-        request = self.router.build_request(
+    ) -> int:
+        requests = self.router.build_requests(
             terminal_node,
             terminal_event,
             status_dict=status_dict,
             error_descriptions=error_descriptions,
         )
-        if request is None:
+        if len(requests) == 0:
             self.logger.info(
-                "Coaching request not queued for node=%d stage=%d because no eligible request was produced",
+                "No coaching request queued for node=%d stage=%d because no eligible request was produced",
                 terminal_node.get_id(),
                 terminal_node.get_stage_id(),
             )
-            return False
-        return self._add(request)
+            return 0
+        return self._add_requests(requests)
 
-    def _add(self, request : CoachingRequest) -> bool:
-        self.shared_state.add_novel_trajectory(request)
+    def _add_requests(self, requests: List[CoachingRequest]) -> int:
+        for request in requests:
+            self.shared_state.add_novel_trajectory(request)
         waiting_count, is_running, waiting_answer_count = self.shared_state.get_pending_summary()
-        self.logger.info(
-            "Queued coaching type=%s node=%d target=%d stage=%d waiting=%d running=%s buffered_results=%d",
-            self._describe_coaching_type(request),
-            request.terminal_node.get_id(),
-            request.target_node.get_id(),
-            request.stage_id,
-            waiting_count,
-            is_running,
-            waiting_answer_count,
-        )
+        for idx, request in enumerate(requests, start=1):
+            self.logger.info(
+                "Queued coaching %d/%d type=%s node=%d target=%d stage=%d waiting=%d running=%s buffered_results=%d",
+                idx,
+                len(requests),
+                self._describe_coaching_type(request),
+                request.terminal_node.get_id(),
+                request.target_node.get_id(),
+                request.stage_id,
+                waiting_count,
+                is_running,
+                waiting_answer_count,
+            )
         if not self.thread_running:
             if self.thread_exception is not None:
                 raise self.thread_exception
             self.thread.start()
 
-        return True
+        return len(requests)
 
     def is_coaching(self) -> bool:
         """

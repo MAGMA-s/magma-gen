@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
+from __future__ import annotations
 
-from .node import Node
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Dict, Optional, TYPE_CHECKING
 from magma_core.base.data_structures import StageState, StageSuccess, ToolErrorFlag
+
+if TYPE_CHECKING:
+    from .node import Node
 
 @dataclass
 class FixedAnswer:

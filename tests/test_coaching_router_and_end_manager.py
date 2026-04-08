@@ -96,13 +96,13 @@ def _build_agent_chain(actions, summaries):
 
 
 class _FakeCoachingManager:
-    def __init__(self, should_add: bool = True) -> None:
-        self.should_add = should_add
+    def __init__(self, queued_requests: int = 1) -> None:
+        self.queued_requests = queued_requests
         self.events = []
 
     def enqueue_terminal_node(self, node, terminal_event, status_dict=None, error_descriptions=None):
         self.events.append((node, terminal_event, status_dict, error_descriptions))
-        return self.should_add
+        return self.queued_requests
 
 
 class _FakeGraphManager:
@@ -134,8 +134,8 @@ class _FakeCounterManager:
     def get_coaching_budget(self, stage_id):
         return SimpleNamespace(pending=0, unproven=0, completed=0, success=0)
 
-    def count_coaching_per_stage(self, stage_id):
-        self.coaching_count += 1
+    def count_coaching_per_stage(self, stage_id, nb=1):
+        self.coaching_count += nb
 
     def add_finished_node(self, finished_trajectory, add=False):
         self.added_finished.append((finished_trajectory, add))
@@ -209,21 +209,23 @@ def test_router_targets_immediate_bad_call_before_no_action() -> None:
     assert request.target_node is nodes[0]
 
 
-def test_router_targets_unresolved_injection_before_failure() -> None:
+def test_router_returns_multiple_bad_call_requests_for_failure() -> None:
     _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "place"}],
+        actions=[{"name": "take"}, {"name": "take"}],
         summaries=[
-            _make_summary(ToolErrorFlag.INJECTION_ERROR, result=False),
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
         ],
     )
     router = _build_router()
 
-    request = router.build_request(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
-    assert request is not None
-    assert request.focus == RepairFocus.POST_INJECTION_RECOVERY
-    assert request.target_node is nodes[0]
+    assert [request.focus for request in requests] == [
+        RepairFocus.BAD_CALL_FIX,
+        RepairFocus.BAD_CALL_RECOVERY,
+    ]
+    assert [request.target_node for request in requests] == [nodes[0], nodes[1]]
 
 
 def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
@@ -274,6 +276,69 @@ def test_generic_end_attaches_step_summary_and_classifies_failure() -> None:
     assert nodes[0].step_summary is not None
     assert nodes[0].step_summary.error_flags == [ToolErrorFlag.BAD_CALL]
     assert coaching_manager.events[0][1] == CoachingTerminalEvent.FAILURE
+
+
+def test_generic_end_counts_all_created_coaching_requests() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE)],
+    )
+    coaching_manager = _FakeCoachingManager(queued_requests=2)
+    graph_manager = _FakeGraphManager(nodes[0])
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[False],
+        error_flags=[ToolErrorFlag.BAD_CALL],
+        stage_id=0,
+        error_descriptions=["bad call"],
+        mess="boom",
+    )
+    status.stage_success = StageSuccess.FAILED
+    status.stage_state = StageState.OPTIMAL
+
+    manager.node_ended(nodes[0].get_id(), status)
+
+    assert counter_manager.coaching_count == 2
+
+
+def test_generic_end_forces_exceeded_on_consecutive_bad_calls() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            _make_summary(ToolErrorFlag.NONE),
+        ],
+    )
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[-1])
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[False],
+        error_flags=[ToolErrorFlag.BAD_CALL],
+        stage_id=0,
+        error_descriptions=["bad call"],
+        mess="boom",
+    )
+    status.stage_success = StageSuccess.FAILED
+    status.stage_state = StageState.OPTIMAL
+
+    manager.node_ended(nodes[-1].get_id(), status)
+
+    assert coaching_manager.events[0][1] == CoachingTerminalEvent.EXCEEDED
+    assert nodes[-1].step_summary is not None
+    assert nodes[-1].step_summary.stage_state == StageState.EXCEEDED
 
 
 def test_generic_end_classifies_all_terminal_events() -> None:

@@ -144,8 +144,12 @@ class FailureCoaching(BaseCoach):
         waitings = []
         waitings = self.shared_state.get_waiting_ids_view()
         for waiting in waitings:
-            if waiting.terminal_node.get_id() == request.terminal_node.get_id():
-                # print(f"FOUND {i} in waiting node {waiting.node.id} with {waiting.traj_id}")
+            if (
+                waiting.terminal_node.get_id() == request.terminal_node.get_id()
+                and waiting.target_node.get_id() == request.target_node.get_id()
+                and waiting.focus == request.focus
+                and waiting.terminal_event == request.terminal_event
+            ):
                 to_remove.append(waiting)
 
         self.logger.info(
