@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026, Loan Bernat
+
+import time
+
+import pytest
+
+from magma_core._clients import LLMClientBase
+from magma_core.base.data_structures import (
+    Situation,
+    StageState,
+    StageSuccess,
+    ToolErrorFlag,
+    UserInstruction,
+)
+from magma_core.configs import BackendConfig
+from magma_gen.data_generator.coaching.coach_structure import CoachingTerminalEvent
+from magma_gen.data_generator.coaching.debug import (
+    CoachingDebugCase,
+    CoachingDebugRunner,
+    TracingLMWorker,
+)
+from magma_gen.data_generator.data_graph import StepStatusSummary
+from magma_gen.data_generator.data_graph.single_agent_node import (
+    AgentNode,
+    CompleteSituationNode,
+)
+
+
+def _make_situation(query: str) -> Situation:
+    return Situation(
+        memory=[f"memory::{query}"],
+        preserved_memory_indices=[],
+        attributes={"room": "kitchen"},
+        instruction=UserInstruction(query),
+        flag_answer_to_user=False,
+        user_scenario="none",
+    )
+
+
+def _make_summary(
+    error_flag: ToolErrorFlag,
+    *,
+    result: bool = True,
+    stage_success: StageSuccess = StageSuccess.ONGOING,
+    stage_state: StageState = StageState.OPTIMAL,
+) -> StepStatusSummary:
+    return StepStatusSummary(
+        error_flags=[error_flag],
+        results=[result],
+        stage_success=stage_success,
+        stage_state=stage_state,
+    )
+
+
+def _base_descriptions():
+    return {
+        "task_description": "Complete the task safely.",
+        "stages_description": [
+            {
+                "goal_description": "Take the cube without invalid tool calls.",
+                "instruction": "Take the cube.",
+                "empty_instruction": False,
+                "text_only": False,
+                "composite": [],
+            }
+        ],
+    }
+
+
+def _base_tools():
+    return [{"name": "take"}, {"name": "place"}]
+
+
+class _FakeClient(LLMClientBase):
+    def __init__(self, responses, *, delay_s: float = 0.0):
+        super().__init__(
+            BackendConfig(
+                type="ollama",
+                endpoint="http://unused",
+                default_model="debug-model",
+                headers={},
+            )
+        )
+        self.responses = list(responses)
+        self.delay_s = delay_s
+
+    def send_prompt(self, model, prompt, max_tokens):
+        return "ok"
+
+    def send_messages(self, model, messages, max_tokens, keep_messages=False):
+        if self.delay_s > 0:
+            time.sleep(self.delay_s)
+        if len(self.responses) == 0:
+            raise RuntimeError("No fake response configured")
+        return {
+            "role": "assistant",
+            "content": self.responses.pop(0),
+        }
+
+
+def _build_format_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    bad_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should take it.",
+        say="Trying to take it.",
+        action="bad-action",
+    )
+    root.add_child(bad_node)
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=bad_node,
+        terminal_event=None,
+        format_entrypoint=True,
+    )
+
+
+def _build_failure_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="Look at the cube.",
+        say="I will inspect it first.",
+        action={"name": "place", "arguments": {"target": "table"}},
+    )
+    first_node.set_step_summary(_make_summary(ToolErrorFlag.NONE))
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation("Now take the cube."),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="Take the cube now.",
+        say="Trying to take it.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.BAD_CALL,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The tool call was invalid.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        },
+    )
+
+
+def _build_multi_request_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="Try the first call.",
+        say="First bad call.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    first_node.set_step_summary(_make_summary(ToolErrorFlag.BAD_CALL, result=False))
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation("Try again."),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="Retry the same call.",
+        say="Second bad call.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.BAD_CALL,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The trajectory failed after repeated invalid tool calls.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        },
+    )
+
+
+def test_debug_runner_executes_format_case_and_collects_trace() -> None:
+    client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("format_case", _build_format_case(), timeout_s=1.0)
+
+    assert len(result.requests) == 1
+    assert result.selected_request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR
+    assert [trace.payload_class for trace in result.traces] == ["FixFormatPayload"]
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "new-think",
+        "say": "new-say",
+        "action": {},
+    }
+
+
+def test_debug_runner_executes_failure_case_with_two_payloads() -> None:
+    client = _FakeClient([
+        '{"error_step": 1, "error_description": "The call uses bad arguments."}',
+        '{"think":"fixed-think","say":"fixed-say","action":{}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("failure_case", _build_failure_case(), timeout_s=1.0)
+
+    assert [trace.payload_class for trace in result.traces] == [
+        "DiagnosticFailure",
+        "FixActionStage",
+    ]
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "fixed-think",
+        "say": "fixed-say",
+        "action": {},
+    }
+
+
+def test_debug_runner_requires_request_index_when_multiple_requests_exist() -> None:
+    client = _FakeClient(['{"think":"unused","say":"unused","action":{}}'])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    with pytest.raises(ValueError, match="produced 2 requests"):
+        runner.run_case("multi_request_case", _build_multi_request_case(), timeout_s=1.0)
+
+
+def test_debug_runner_builds_format_requests_without_step_summary() -> None:
+    client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    requests = runner.build_requests(_build_format_case())
+
+    assert len(requests) == 1
+    assert requests[0].terminal_event == CoachingTerminalEvent.FORMAT_ERROR
+
+
+def test_debug_runner_raises_timeout_clearly() -> None:
+    client = _FakeClient(['{"think":"late","say":"late","action":{}}'], delay_s=0.1)
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    with pytest.raises(TimeoutError, match="Timed out"):
+        runner.run_case("format_timeout_case", _build_format_case(), timeout_s=0.01)

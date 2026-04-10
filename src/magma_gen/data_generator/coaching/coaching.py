@@ -55,6 +55,41 @@ class CoachingManager():
     def _describe_coaching_type(self, request: CoachingRequest) -> str:
         return f"{request.terminal_event.value}:{request.focus.value}"
 
+    def dispatch_request(self, request: CoachingRequest) -> None:
+        if not self.shared_state.someone_coaching():
+            self.shared_state.set_active_request(request)
+        else:
+            active_request = self.shared_state.get_sended_view()
+            if active_request is not request:
+                raise RuntimeError("Trying to dispatch a coaching request while another one is active")
+
+        try:
+            if request.terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
+                self.suboptimal_coach.build_payload(
+                    request,
+                    self._current_task_description["task_description"],
+                )
+            elif request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
+                self.format_coach.build_payload(
+                    request,
+                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
+                    self._tools,
+                )
+            else:
+                self.failure_coach.build_payload(
+                    request,
+                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
+                    self._tools,
+                    self._current_task_description["stages_description"],
+                )
+        except Exception:
+            active_request = None
+            if self.shared_state.someone_coaching():
+                active_request = self.shared_state.get_sended_view()
+            if active_request is request:
+                self.shared_state.clear_active_request()
+            raise
+
     def _periodic_coaching(self, interval : float):
         self.thread_running = True
         try:
@@ -75,24 +110,7 @@ class CoachingManager():
                                 waiting_count,
                                 waiting_answer_count,
                             )
-                            if request.terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
-                                self.suboptimal_coach.build_payload(
-                                    request,
-                                    self._current_task_description["task_description"],
-                                )
-                            elif request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
-                                self.format_coach.build_payload(
-                                    request,
-                                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
-                                    self._tools,
-                                )
-                            else:
-                                self.failure_coach.build_payload(
-                                    request,
-                                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
-                                    self._tools,
-                                    self._current_task_description["stages_description"],
-                                )
+                            self.dispatch_request(request)
 
                 elapsed = time.time() - start_time
                 sleep_time = max(0, interval - elapsed)

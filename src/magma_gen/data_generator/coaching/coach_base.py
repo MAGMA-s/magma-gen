@@ -38,6 +38,16 @@ class SharedCoachingState:
         with self.shared_thread_lock:
             self.waiting_trajectory.append(c)
 
+    def set_active_request(self, request: CoachingRequest):
+        with self.shared_thread_lock:
+            if self.sended is not None and self.sended is not request:
+                raise RuntimeError("Trying to start a coaching request while another one is already active")
+            self.sended = request
+
+    def clear_active_request(self):
+        with self.shared_thread_lock:
+            self.sended = None
+
     def someone_coaching(self) -> bool:
         with self.shared_thread_lock:
             return self.sended is not None

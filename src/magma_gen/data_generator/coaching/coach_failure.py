@@ -100,7 +100,7 @@ class FailureCoaching(BaseCoach):
         for idx, stage_description in enumerate(stages_description):
             if idx >= stage_id:
                 break
-            if stage_description.get("text_only", False):
+            if stage_description.get("has_constraints", False):
                 constraints.append(stage_description["instruction"])
         return constraints
     
