@@ -7,6 +7,8 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from magma_core.base.data_structures import (
     Situation,
     ToolErrorFlag,
@@ -20,6 +22,7 @@ from magma_gen.data_generator.coaching.coach_structure import (
     RepairFocus,
     StepStatusSummary,
 )
+from magma_gen.data_generator.coaching.coaching import CoachingManager
 from magma_gen.data_generator.coaching.router import CoachingRouter
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode, CompleteSituationNode
 
@@ -162,6 +165,7 @@ def _build_router() -> CoachingRouter:
             "stages_description": [
                 {
                     "empty_instruction": False,
+                    "linked_to_prev": False,
                     "text_only": False,
                     "composite": [],
                     "instruction": "constraint",
@@ -171,6 +175,53 @@ def _build_router() -> CoachingRouter:
         }
     )
     return router
+
+
+def _build_cross_stage_chain() -> tuple[AgentNode, AgentNode]:
+    root = CompleteSituationNode(_make_situation("q0"))
+    first = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take"},
+    )
+    first.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    first.mark_as_optimal()
+    root.add_child(first)
+
+    second_situation = CompleteSituationNode(
+        Situation(
+            memory=["memory::q1"],
+            preserved_memory_indices=[],
+            attributes={},
+            instruction=UserInstruction("q1"),
+            flag_answer_to_user=False,
+            user_scenario="none",
+        ),
+        parent=first,
+        reset_step=True,
+    )
+    first.add_child(second_situation)
+
+    second = AgentNode(
+        parent=second_situation,
+        stage_id=1,
+        id=2,
+        think="think-2",
+        say="say-2",
+        action={"name": "place"},
+    )
+    second.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.NONE,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second)
+    return first, second
 
 
 def test_router_skips_multi_tool_trajectory() -> None:
@@ -205,11 +256,23 @@ def test_router_targets_immediate_bad_call_before_no_action() -> None:
     request = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)[0]
 
     assert request is not None
-    assert request.focus == RepairFocus.BAD_CALL_FIX
+    assert request.focus == RepairFocus.BAD_CALL_FIX_WITH_RECOVERY
     assert request.target_node is nodes[0]
 
 
-def test_router_returns_multiple_bad_call_requests_for_failure() -> None:
+def test_router_skips_missing_action_without_prior_bad_call() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{}],
+        summaries=[_make_summary(ToolErrorFlag.NONE, result=True)],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)
+
+    assert requests == []
+
+
+def test_router_returns_single_bad_call_fix_with_recovery_request_for_failure() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "take"}],
         summaries=[
@@ -222,13 +285,12 @@ def test_router_returns_multiple_bad_call_requests_for_failure() -> None:
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert [request.focus for request in requests] == [
-        RepairFocus.BAD_CALL_FIX,
-        RepairFocus.BAD_CALL_RECOVERY,
+        RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
     ]
-    assert [request.target_node for request in requests] == [nodes[0], nodes[1]]
+    assert [request.target_node for request in requests] == [nodes[0]]
 
 
-def test_router_returns_bad_call_requests_for_exceeded() -> None:
+def test_router_returns_bad_call_fix_with_recovery_request_for_exceeded() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "take"}],
         summaries=[
@@ -245,10 +307,51 @@ def test_router_returns_bad_call_requests_for_exceeded() -> None:
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
 
     assert [request.focus for request in requests] == [
-        RepairFocus.BAD_CALL_FIX,
-        RepairFocus.BAD_CALL_RECOVERY,
+        RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
     ]
-    assert [request.target_node for request in requests] == [nodes[0], nodes[1]]
+    assert [request.target_node for request in requests] == [nodes[0]]
+
+
+def test_router_classifies_single_step_failure_as_bad_call() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[
+            _make_summary(
+                ToolErrorFlag.NONE,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            )
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX_WITH_RECOVERY
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_prioritizes_bad_call_over_suboptimal() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            _make_summary(
+                ToolErrorFlag.NONE,
+                result=True,
+                stage_success=StageSuccess.FINISH,
+                stage_state=StageState.ACCEPTABLE,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FINISH_SUBOPTIMAL, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
+    assert requests[0].target_node is nodes[0]
 
 
 def test_router_skips_exceeded_without_bad_call() -> None:
@@ -287,6 +390,65 @@ def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
     nodes[-1].mark_as_special()
     blocked = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
     assert blocked == []
+
+
+def test_router_extracts_linked_previous_stage_steps_even_with_non_empty_instruction() -> None:
+    _, second = _build_cross_stage_chain()
+    router = CoachingRouter()
+    router.set_descriptions(
+        {
+            "stages_description": [
+                {
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": False,
+                    "composite": [],
+                    "instruction": "q0",
+                    "goal_description": "goal-0",
+                },
+                {
+                    "empty_instruction": False,
+                    "linked_to_prev": True,
+                    "text_only": False,
+                    "composite": [],
+                    "instruction": "q1",
+                    "goal_description": "goal-1",
+                },
+            ]
+        }
+    )
+
+    requests = router.build_requests(second, CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert [step.node.get_id() for step in requests[0].steps] == [1, 2]
+    assert [step.in_current_stage for step in requests[0].steps] == [False, True]
+
+
+def test_coaching_manager_skips_missing_action_request() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{}],
+        summaries=[_make_summary(ToolErrorFlag.NONE, result=True)],
+    )
+    manager = CoachingManager(None)  # type: ignore[arg-type]
+    manager.set_descriptions(
+        {
+            "task_description": "goal",
+            "stages_description": [
+                {
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": False,
+                    "composite": [],
+                    "instruction": "constraint",
+                    "goal_description": "goal",
+                }
+            ],
+        },
+        [{"name": "take"}],
+    )
+
+    assert manager.enqueue_terminal_node(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None) == 0
 
 
 def test_generic_end_attaches_step_summary_and_classifies_failure() -> None:

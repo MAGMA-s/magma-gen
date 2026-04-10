@@ -16,7 +16,7 @@ class CoachingTerminalEvent(Enum):
 class RepairFocus(Enum):
     GENERIC_DIVERGENCE = "generic_divergence"
     BAD_CALL_FIX = "bad_call_fix"
-    BAD_CALL_RECOVERY = "bad_call_recovery"
+    BAD_CALL_FIX_WITH_RECOVERY = "bad_call_fix_with_recovery"
     POST_INJECTION_RECOVERY = "post_injection_recovery"
     TEXT_ONLY_REWRITE = "text_only_rewrite"
     MISSING_ACTION_FIX = "missing_action_fix"

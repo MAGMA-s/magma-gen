@@ -136,6 +136,37 @@ def _ensure_gymnasium_stub() -> None:
         sys.modules["gymnasium"] = gymnasium
 
 
+def _ensure_torch_stub() -> None:
+    try:
+        import torch  # type: ignore  # noqa: F401
+    except ModuleNotFoundError:
+        torch = types.ModuleType("torch")
+        torch_tensor = types.ModuleType("torch._tensor")
+
+        class Tensor:
+            def __init__(self, *args, **kwargs):
+                self.shape = (0,)
+                self.device = "cpu"
+
+            def item(self):
+                return 0
+
+        def _tensor(*args, **kwargs):
+            return Tensor()
+
+        torch.Tensor = Tensor
+        torch_tensor.Tensor = Tensor
+        torch.tensor = _tensor
+        torch.ones = _tensor
+        torch.minimum = lambda a, b: a
+        torch.zeros_like = _tensor
+        torch.int32 = "int32"
+
+        sys.modules["torch"] = torch
+        sys.modules["torch._tensor"] = torch_tensor
+
+
 _ensure_sapien_stub()
 _ensure_mani_skill_stub()
 _ensure_gymnasium_stub()
+_ensure_torch_stub()

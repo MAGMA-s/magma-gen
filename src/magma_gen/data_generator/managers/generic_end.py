@@ -154,7 +154,7 @@ class BaseNodeEndManager(ABC):
     ) -> None:
         """
         Force the exceed of a trajectory in case of two consecutively bad call.
-        It will be handled by the coach to create one corrective answer and one recovery answer.
+        It will be handled by the bad-call coach as one fix-with-recovery request.
         """
         if not status.has_single_error_flag(ToolErrorFlag.BAD_CALL):
             return

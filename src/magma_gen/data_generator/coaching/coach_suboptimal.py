@@ -15,7 +15,7 @@ from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
 from magma_gen.data_generator.data_graph import FixedAnswer
 
-from .coach_structure import CoachingRequest, CoachingTerminalEvent
+from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 
 from .coach_base import BaseCoach
 
@@ -29,6 +29,8 @@ class SuboptimalCoaching(BaseCoach):
     def build_payload(self, request : CoachingRequest, task_description : str) -> bool:
         if request.terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
             raise RuntimeError(f"Unexpected request family {request.terminal_event} for suboptimal coach")
+        if request.focus != RepairFocus.GENERIC_DIVERGENCE:
+            raise RuntimeError(f"Unexpected focus {request.focus} for suboptimal coach")
 
         enriched_task_description = self._enrich_stage_description(
             task_description,

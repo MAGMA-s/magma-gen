@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Union
 import threading
 import random
 import logging
+import time
 from dataclasses import dataclass
 
 from magma_core.base.data_structures import Situation, Instruction
@@ -336,6 +337,7 @@ class ExtractedPool():
         self.has_completed_stage = counter.has_completed_stage()
 
 class CounterManager():
+    RETRY_LOG_REMINDER_INTERVAL_S = 60.0
 
     per_stage_nb : Dict[int, StageCounter]
     counter_lock = threading.Lock()
@@ -348,6 +350,8 @@ class CounterManager():
     next_coaching_attempt_id : int
     logger : logging.Logger
     progress_logger : logging.Logger
+    last_retry_signature : Optional[tuple[tuple[tuple[int, int], ...], str]]
+    last_retry_log_at : float
 
     def __init__(self, nb_branch : int, max_launch : int, dual_mode : bool) -> None:
         self.max_launch = max_launch
@@ -359,6 +363,8 @@ class CounterManager():
         self.child_counter = defaultdict(int)
         self.FORCED_ROOT_LAUNCH = 0
         self.next_coaching_attempt_id = 0
+        self.last_retry_signature = None
+        self.last_retry_log_at = 0.0
 
     ### FUNCTIONS TO ADD / REMOVE NODES FROM COUNTERS
 
@@ -544,6 +550,45 @@ class CounterManager():
             self.child_counter.clear()
             self.FORCED_ROOT_LAUNCH = 0
             self.next_coaching_attempt_id = 0
+            self.last_retry_signature = None
+            self.last_retry_log_at = 0.0
+
+    def _log_retry_progress(
+        self,
+        retry_requests: List[tuple[int, int]],
+        total_nb_of_stage: int,
+    ) -> None:
+        if len(retry_requests) == 0:
+            self.last_retry_signature = None
+            self.last_retry_log_at = 0.0
+            return
+
+        retry_summary = ", ".join(
+            f"s{stage_id} missing={missing}"
+            for stage_id, missing in retry_requests
+        )
+        active_summary = self.format_all_stage_progress(total_nb_of_stage, active_only=True)
+        signature = (tuple(retry_requests), active_summary)
+        now = time.time()
+
+        if signature != self.last_retry_signature:
+            self.logger.info(
+                "Retry requested for stages: %s. Current progress: %s",
+                retry_summary,
+                active_summary,
+            )
+            self.progress_logger.info("RETRY | %s | %s", retry_summary, active_summary)
+            self.last_retry_signature = signature
+            self.last_retry_log_at = now
+            return
+
+        if now - self.last_retry_log_at >= self.RETRY_LOG_REMINDER_INTERVAL_S:
+            self.progress_logger.info(
+                "RETRY | unchanged | %s | %s",
+                retry_summary,
+                active_summary,
+            )
+            self.last_retry_log_at = now
 
     def mark_an_additional_node(self, stage_id : int, node_id : int):
         """
@@ -688,22 +733,11 @@ class CounterManager():
         
         out = []
         precedent_new = 0
+        retry_requests : List[tuple[int, int]] = []
         for idx in range(len(snapshot)):
             rest_needed = need_data[idx] - precedent_new
             if rest_needed > 0: # If this stage requires more data than the previous one has given
-                stage_summary = self.format_all_stage_progress(len(snapshot))
-                self.logger.info(
-                    "Stage %d is missing %d success trajectories. Current progress: %s",
-                    idx,
-                    rest_needed,
-                    stage_summary,
-                )
-                self.progress_logger.info(
-                    "RETRY | stage=%d missing=%d | %s",
-                    idx,
-                    rest_needed,
-                    self.format_all_stage_progress(len(snapshot), active_only=True),
-                )
+                retry_requests.append((idx, rest_needed))
 
                 if idx == 0:
                     if self.FORCED_ROOT_LAUNCH < 3:
@@ -736,6 +770,8 @@ class CounterManager():
                 self.per_stage_nb[i].acceptable_suc = s.acceptable_suc
                 self.per_stage_nb[i].optimal_done = s.optimal_done
                 self.per_stage_nb[i].acceptable_done = s.acceptable_done
+
+        self._log_retry_progress(retry_requests, len(snapshot))
 
         # Debug
         # d = [0]*len(snapshot)

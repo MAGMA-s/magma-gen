@@ -6,10 +6,6 @@ import json, logging
 from concurrent.futures import Future
 
 from .coach_base import SharedCoachingState
-from magma_core.protocol.payload.bad_call_coaching import (
-    BadCallDiagnosticPayload,
-    BadCallFixPayload,
-)
 from magma_core.protocol.payload.failure_coaching import (
     FailureDiagnosticPayload,
     FailureFixPayload,
@@ -47,12 +43,15 @@ class FailureCoaching(BaseCoach):
         tools: List,
         stages_description: List,
     ) -> bool:
-        if request.terminal_event not in {
-            CoachingTerminalEvent.FAILURE,
-            CoachingTerminalEvent.NO_ACTION,
-            CoachingTerminalEvent.EXCEEDED,
-        }:
+        del tools
+
+        if request.terminal_event != CoachingTerminalEvent.FAILURE:
             raise RuntimeError(f"Unexpected request family {request.terminal_event} for failure coach")
+        if request.focus not in {
+            RepairFocus.TEXT_ONLY_REWRITE,
+            RepairFocus.GENERIC_DIVERGENCE,
+        }:
+            raise RuntimeError(f"Unexpected focus {request.focus} for failure coach")
 
         # TODO: POst Injection - Error
         # if request.focus == RepairFocus.POST_INJECTION_RECOVERY:
@@ -89,27 +88,14 @@ class FailureCoaching(BaseCoach):
         if target_step is None:
             raise RuntimeError("Unable to recover target step for failure coaching")
 
-        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, stages_description)
-        if request.focus == RepairFocus.BAD_CALL_FIX:
-            payload = BadCallDiagnosticPayload(
-                stage_description=stage_description,
-                model_answer=request.target_node.get_data(),
-                user_instruction=target_step.query,
-                memory=set_of_constraints,
-                tools=tools,
-                attributes=request.target_node.get_situation().attributes,
-                id=0,
-            )
-            self.fixed_node = request.target_node
-        else:
-            payload = FailureDiagnosticPayload(
-                task_description=stage_description,
-                original_instruction=request.steps[0].query,
-                original_memory=request.steps[0].memory,
-                trajectory=self._build_failure_trajectory(request),
-                dual_mode=False,
-                id=0,
-            )
+        payload = FailureDiagnosticPayload(
+            task_description=stage_description,
+            original_instruction=request.steps[0].query,
+            original_memory=request.steps[0].memory,
+            trajectory=self._build_failure_trajectory(request),
+            dual_mode=False,
+            id=0,
+        )
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new payload while precedent is still active")
         self.current_payload = payload
@@ -158,27 +144,19 @@ class FailureCoaching(BaseCoach):
             raise RuntimeError("Getting a diagnostic but current payload is None")
         request = self.shared_state.get_sended_view()
 
-        if request.focus == RepairFocus.BAD_CALL_FIX:
-            payload = BadCallFixPayload(
-                list_messages,
-                attributes=self.current_payload.attributes,
-                tools=self.current_payload.tools,
-                id=0,
-            )
-        else:
-            target_step = self._get_generic_failure_target_step(list_messages, request)
-            if not isinstance(target_step.node, AgentNode):
-                raise RuntimeError("Generic failure correction currently supports only AgentNode targets")
-            self.fixed_node = target_step.node
-            payload = FailureFixPayload(
-                old_messages=list_messages,
-                original_query=request.steps[0].query,
-                current_query=target_step.query,
-                current_memory=target_step.memory,
-                model_answer=target_step.node.get_data(),
-                dual_mode=False,
-                id=0,
-            )
+        target_step = self._get_generic_failure_target_step(list_messages, request)
+        if not isinstance(target_step.node, AgentNode):
+            raise RuntimeError("Generic failure correction currently supports only AgentNode targets")
+        self.fixed_node = target_step.node
+        payload = FailureFixPayload(
+            old_messages=list_messages,
+            original_query=request.steps[0].query,
+            current_query=target_step.query,
+            current_memory=target_step.memory,
+            model_answer=target_step.node.get_data(),
+            dual_mode=False,
+            id=0,
+        )
         self.shared_state.submit(payload, callback=self._on_failure_correction)
         
     

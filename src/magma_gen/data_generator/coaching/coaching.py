@@ -6,11 +6,12 @@ from magma_gen.data_generator.data_graph import FixedAnswer
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
+from .coach_bad_call import BadCallCoaching
 from .coach_suboptimal import SuboptimalCoaching
 from .coach_failure import FailureCoaching
 from .coach_format import FormatCoaching
 from .coach_base import SharedCoachingState
-from .coach_structure import CoachingRequest, CoachingTerminalEvent
+from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 from .router import CoachingRouter
 
 from typing import Dict, List, Optional, Union
@@ -25,6 +26,7 @@ class CoachingManager():
     router: CoachingRouter
 
     # Coachs
+    bad_call_coach : BadCallCoaching
     suboptimal_coach : SuboptimalCoaching
     failure_coach : FailureCoaching
     format_coach : FormatCoaching
@@ -32,6 +34,7 @@ class CoachingManager():
 
     def __init__(self, ollama_worker : LMWorker) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
+        self.bad_call_coach = BadCallCoaching(self.shared_state)
         self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
         self.failure_coach = FailureCoaching(self.shared_state)
         self.format_coach = FormatCoaching(self.shared_state)
@@ -55,6 +58,38 @@ class CoachingManager():
     def _describe_coaching_type(self, request: CoachingRequest) -> str:
         return f"{request.terminal_event.value}:{request.focus.value}"
 
+    def _resolve_coach_name(self, request: CoachingRequest) -> str:
+        if request.focus in {
+            RepairFocus.BAD_CALL_FIX,
+            RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
+        }:
+            return "bad_call"
+
+        if request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
+            if request.focus != RepairFocus.FORMAT_FIX:
+                raise RuntimeError(
+                    f"Unexpected focus {request.focus} for format event {request.terminal_event}"
+                )
+            return "format"
+
+        if request.terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
+            if request.focus != RepairFocus.GENERIC_DIVERGENCE:
+                raise RuntimeError(
+                    f"Unexpected focus {request.focus} for suboptimal event {request.terminal_event}"
+                )
+            return "suboptimal"
+
+        if request.terminal_event == CoachingTerminalEvent.FAILURE:
+            if request.focus in {
+                RepairFocus.GENERIC_DIVERGENCE,
+                RepairFocus.TEXT_ONLY_REWRITE,
+            }:
+                return "failure"
+
+        raise RuntimeError(
+            f"No coach associated with terminal_event={request.terminal_event.value} focus={request.focus.value}"
+        )
+
     def dispatch_request(self, request: CoachingRequest) -> None:
         if not self.shared_state.someone_coaching():
             self.shared_state.set_active_request(request)
@@ -64,24 +99,34 @@ class CoachingManager():
                 raise RuntimeError("Trying to dispatch a coaching request while another one is active")
 
         try:
-            if request.terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
+            coach_name = self._resolve_coach_name(request)
+            if coach_name == "bad_call":
+                self.bad_call_coach.build_payload(
+                    request,
+                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
+                    self._tools,
+                    self._current_task_description["stages_description"],
+                )
+            elif coach_name == "suboptimal":
                 self.suboptimal_coach.build_payload(
                     request,
                     self._current_task_description["task_description"],
                 )
-            elif request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
+            elif coach_name == "format":
                 self.format_coach.build_payload(
                     request,
                     self._current_task_description["stages_description"][request.stage_id]["goal_description"],
                     self._tools,
                 )
-            else:
+            elif coach_name == "failure":
                 self.failure_coach.build_payload(
                     request,
                     self._current_task_description["stages_description"][request.stage_id]["goal_description"],
                     self._tools,
                     self._current_task_description["stages_description"],
                 )
+            else:
+                raise RuntimeError(f"Unknown coach '{coach_name}'")
         except Exception:
             active_request = None
             if self.shared_state.someone_coaching():
@@ -159,6 +204,8 @@ class CoachingManager():
         return self._add_requests(requests)
 
     def _add_requests(self, requests: List[CoachingRequest]) -> int:
+        for request in requests:
+            self._resolve_coach_name(request)
         for request in requests:
             self.shared_state.add_novel_trajectory(request)
         waiting_count, is_running, waiting_answer_count = self.shared_state.get_pending_summary()

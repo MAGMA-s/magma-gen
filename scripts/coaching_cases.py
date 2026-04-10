@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from magma_core.base.data_structures import (
     Situation,
     StageState,
     StageSuccess,
+    StatusReturn,
     ToolErrorFlag,
     UserInstruction,
 )
@@ -51,12 +52,16 @@ from magma_gen.data_generator.data_graph.single_agent_node import (
 # routing logic of magma_gen, not a separate fake path.
 
 
-def _make_situation(query: str) -> Situation:
+InstructionSeed = Union[str, Dict[str, Any]]
+
+
+def _make_situation(query: InstructionSeed) -> Situation:
+    instruction = UserInstruction(query) if isinstance(query, str) else StatusReturn(query)
     return Situation(
         memory=[],
         preserved_memory_indices=[],
         attributes={"objects": "[red_cube,blue_cube]"},
-        instruction=UserInstruction(query),
+        instruction=instruction,
         flag_answer_to_user=False,
         user_scenario="none",
     )
@@ -130,7 +135,7 @@ def _append_step(
     say: str,
     action: Dict,
     summary: StepStatusSummary,
-    next_query: Optional[str] = None,
+    next_query: Optional[InstructionSeed] = None,
 ) -> Tuple[AgentNode, Optional[CompleteSituationNode]]:
     """
     Create one single-agent step and optionally the next situation.
@@ -229,18 +234,20 @@ def failure_single_bad_call() -> CoachingDebugCase:
 
 def failure_multiple_bad_calls() -> CoachingDebugCase:
     # Two consecutive BAD_CALL steps.
-    # This is the case to use when you want the router to return:
-    # - BAD_CALL_FIX on the first step
-    # - BAD_CALL_RECOVERY on the second step
-    root = CompleteSituationNode(_make_situation("Take the cube."))
+    # This is the case to use when you want the router to return one
+    # BAD_CALL_FIX_WITH_RECOVERY request rooted at the first bad call.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
     first_node, second_situation = _append_step(
         root,
         node_id=1,
         think="I should take the cube.",
         say="Trying to take it the first time.",
-        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_typo"}},
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_2"}},
         summary=_make_summary(ToolErrorFlag.BAD_CALL, result=False),
-        next_query="Try again after the failure.",
+        next_query={
+            "error": "UNknown object red_cube_2",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_2"}},
+        },
     )
     if second_situation is None:
         raise RuntimeError("Second situation should always exist in failure_multiple_bad_calls")
@@ -250,7 +257,7 @@ def failure_multiple_bad_calls() -> CoachingDebugCase:
         node_id=2,
         think="I will retry the same action.",
         say="Trying again.",
-        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_typo"}},
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_2"}},
         summary=_make_summary(
             ToolErrorFlag.BAD_CALL,
             result=False,
@@ -265,7 +272,7 @@ def failure_multiple_bad_calls() -> CoachingDebugCase:
         terminal_event=CoachingTerminalEvent.FAILURE,
         status_dict={
             "error": "The trajectory failed after repeated invalid tool calls.",
-            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_typo"}},
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_2"}},
         },
         error_descriptions=["Repeated bad call on the take tool."],
     )
@@ -393,14 +400,9 @@ def no_action_after_bad_call() -> CoachingDebugCase:
     # Failure-ish conversational case:
     # fetch -> bad take -> answer({})
     #
-    # This is useful to debug the current router behavior when a BAD_CALL is
-    # followed by a no-action answer. With the current routing logic, this case
-    # produces two requests:
-    # - BAD_CALL_FIX on the bad `grab_item_by_id`
-    # - MISSING_ACTION_FIX on the final answer step
-    #
-    # If you want BAD_CALL_FIX + BAD_CALL_RECOVERY instead, use
-    # `failure_multiple_bad_calls()` above.
+    # This is useful to debug that a BAD_CALL still has priority even if the
+    # terminal node is a no-action answer. With the current routing logic, this
+    # case produces one BAD_CALL_FIX request on the bad `grab_item_by_id`.
     root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
 
     fetch_node, after_fetch = _append_step(

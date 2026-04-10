@@ -144,6 +144,9 @@ class CoachingRouter:
             return {}
         return stages_description[stage_id]
 
+    def _is_linked_to_prev(self, stage_id: int) -> bool:
+        return self._get_stage_description(stage_id).get("linked_to_prev", False)
+
     def _extract_steps(
         self,
         terminal_node: Union[CommanderNode, AgentNode],
@@ -189,9 +192,7 @@ class CoachingRouter:
                 break
 
             if parent.stage_end != 0:
-                if (
-                    not self._get_stage_description(current.get_stage_id()).get("empty_instruction", False)
-                ):
+                if not self._is_linked_to_prev(current.get_stage_id()):
                     break
                 cur_stage = False
             current = parent
@@ -229,9 +230,7 @@ class CoachingRouter:
 
             commander_parent = memorizer_parent.get_parent()
             if commander_parent.stage_end != 0:
-                if (
-                    not self._get_stage_description(current.get_stage_id()).get("empty_instruction", False)
-                ):
+                if not self._is_linked_to_prev(current.get_stage_id()):
                     break
                 cur_stage = False
             current = commander_parent
@@ -260,26 +259,35 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
-        out: List[Tuple[RepairFocus, Node]] = []
-        error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
+        if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
+            return [(RepairFocus.BAD_CALL_FIX_WITH_RECOVERY, current_stage_steps[0].node)]
         
-        if error_node is not None:
-            out.append((RepairFocus.BAD_CALL_FIX, error_node))
-        if recovery_node is not None:
-            out.append((RepairFocus.BAD_CALL_RECOVERY, recovery_node))
-            # no return because we can combine bad call correction with 
-
-        if terminal_event == CoachingTerminalEvent.NO_ACTION:
-            out.append((RepairFocus.MISSING_ACTION_FIX, terminal_step.node))
-
-        if out:
-            return out
+        bad_call_focus, bad_call_target = self._get_bad_call_focus(current_stage_steps, terminal_event)
+        if bad_call_focus is not None and bad_call_target is not None:
+            return [(bad_call_focus, bad_call_target)]
 
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
             # todo : Handle error injection case
             return []
 
+        if terminal_event == CoachingTerminalEvent.NO_ACTION:
+            return [(RepairFocus.MISSING_ACTION_FIX, terminal_step.node)]
+
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
+
+    def _get_bad_call_focus(
+        self,
+        current_stage_steps: List[TrajectoryStep],
+        terminal_event: CoachingTerminalEvent,
+    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
+        error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
+
+        if error_node is not None:
+            if terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
+                return RepairFocus.BAD_CALL_FIX_WITH_RECOVERY, error_node
+            return RepairFocus.BAD_CALL_FIX, error_node
+
+        return None, None
 
     def _get_immediate_bad_call_target(
         self,
@@ -328,13 +336,16 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
             return focus == RepairFocus.FORMAT_FIX
 
+        if focus == RepairFocus.MISSING_ACTION_FIX:
+            return False
+
         if focus == RepairFocus.POST_INJECTION_RECOVERY:
             return False
         
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
             return focus in {
                 RepairFocus.BAD_CALL_FIX,
-                RepairFocus.BAD_CALL_RECOVERY,
+                RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
             }
 
         return True
@@ -343,11 +354,14 @@ class CoachingRouter:
         self,
         terminal_node: Union[CommanderNode, AgentNode],
     ) -> List[int]:
-        traj = [terminal_node.get_id()]
-        parent = terminal_node.get_last_commander_parent()
+        current = terminal_node
+        traj = [current.get_id()]
+        parent = current.get_last_commander_parent()
         while parent is not None:
             if parent.stage_end != 0:
-                break
+                if not self._is_linked_to_prev(current.get_stage_id()):
+                    break
             traj.insert(0, parent.get_id())
-            parent = parent.get_last_commander_parent()
+            current = parent
+            parent = current.get_last_commander_parent()
         return traj

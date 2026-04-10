@@ -152,6 +152,7 @@ def _build_router() -> CoachingRouter:
                 {
                     "goal_description": "goal",
                     "empty_instruction": False,
+                    "linked_to_prev": False,
                     "text_only": False,
                     "composite": [],
                 }
@@ -293,7 +294,7 @@ def test_coaching_manager_enqueue_format_node_builds_requests() -> None:
     manager.set_descriptions(
         {
             "task_description": "task",
-            "stages_description": [{"goal_description": "goal", "composite": []}],
+            "stages_description": [{"goal_description": "goal", "composite": [], "linked_to_prev": False}],
         },
         [{"name": "take"}],
     )
