@@ -53,9 +53,9 @@ from magma_gen.data_generator.data_graph.single_agent_node import (
 
 def _make_situation(query: str) -> Situation:
     return Situation(
-        memory=[f"memory::{query}"],
+        memory=[],
         preserved_memory_indices=[],
-        attributes={"room": "kitchen"},
+        attributes={"objects": "[red_cube,blue_cube]"},
         instruction=UserInstruction(query),
         flag_answer_to_user=False,
         user_scenario="none",
@@ -271,6 +271,52 @@ def failure_multiple_bad_calls() -> CoachingDebugCase:
     )
 
 
+def failure_wrong_cube_in_right_box() -> CoachingDebugCase:
+    # Simple generic divergence failure:
+    # take the wrong cube -> place it in the correct box.
+    #
+    # The tool calls are valid, but the task still fails because the stage
+    # expects the red cube to end up in the red box.
+    root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
+
+    wrong_take_node, after_wrong_take = _append_step(
+        root,
+        node_id=1,
+        think="I will grab the blue cube first.",
+        say="I am taking the blue cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "blue_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The blue cube is now in hand.",
+    )
+    if after_wrong_take is None:
+        raise RuntimeError("after_wrong_take should exist in failure_wrong_cube_in_right_box")
+
+    wrong_put_node, _ = _append_step(
+        after_wrong_take,
+        node_id=2,
+        think="Now I can place it in the red box.",
+        say="I am sending the held cube to the red box.",
+        action={"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=wrong_put_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The trajectory placed the blue cube into the red box instead of placing the red cube into the red box.",
+            "previous_tool_call": {"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        },
+        error_descriptions=[""],
+    )
+
+
 def suboptimal_fetch_take_take_put() -> CoachingDebugCase:
     # Suboptimal trajectory:
     # fetch -> take -> take -> put
@@ -411,6 +457,7 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "format_single_bad_action": format_single_bad_action,
     "failure_single_bad_call": failure_single_bad_call,
     "failure_multiple_bad_calls": failure_multiple_bad_calls,
+    "failure_wrong_cube_in_right_box": failure_wrong_cube_in_right_box,
     "suboptimal_fetch_take_take_put": suboptimal_fetch_take_take_put,
     "no_action_after_bad_call": no_action_after_bad_call,
 }

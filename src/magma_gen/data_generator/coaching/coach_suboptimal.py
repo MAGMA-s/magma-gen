@@ -7,7 +7,10 @@ from .coach_base import SharedCoachingState
 from magma_core.utils.text_utils import extract_json_from_answer
 import json, logging
 
-from magma_core.protocol.payload.coaching_payload import DiagnosticSubOptimalPayload, FixSubOptimalPayload
+from magma_core.protocol.payload.sub_optimal_coaching import (
+    SubOptimalDiagnosticPayload,
+    SubOptimalFixPayload,
+)
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
 from magma_gen.data_generator.data_graph import FixedAnswer
@@ -32,7 +35,7 @@ class SuboptimalCoaching(BaseCoach):
             request.error_descriptions,
         )
 
-        payload = DiagnosticSubOptimalPayload(
+        payload = SubOptimalDiagnosticPayload(
             task_description=enriched_task_description,
             stage_instruction=request.steps[0].query,
             stage_memory=request.steps[0].memory,
@@ -104,11 +107,11 @@ class SuboptimalCoaching(BaseCoach):
             self.shared_state.add_fixed_answer(FixedAnswer(request.target_node,None,traj_solved=1))
             return
 
-        payload = FixSubOptimalPayload(
+        payload = SubOptimalFixPayload(
             old_messages=list_messages,
-            ori_query=request.steps[0].query,
-            cur_mem=situation_mem,
-            cur_query=node.get_situation().instruction.content,
+            original_query=request.steps[0].query,
+            current_memory=situation_mem,
+            current_query=node.get_situation().instruction.content,
             model_answer=json.dumps(node.get_data()),
             id=node.get_id(),
         )

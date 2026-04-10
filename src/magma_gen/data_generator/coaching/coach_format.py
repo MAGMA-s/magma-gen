@@ -6,7 +6,7 @@ import json
 import logging
 from concurrent.futures import Future
 
-from magma_core.protocol.payload.coaching_payload import FixFormatPayload
+from magma_core.protocol.payload.format_coaching import FormatFixPayload
 from magma_gen.data_generator.data_graph import FixedAnswer
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
@@ -38,7 +38,7 @@ class FormatCoaching(BaseCoach):
             raise RuntimeError("Format coaching expects an agent or commander target")
 
         situation = request.target_node.get_situation()
-        payload = FixFormatPayload(
+        payload = FormatFixPayload(
             stage_description=goal_description,
             user_instruction=situation.instruction.get_content(),
             memory=situation.memory,

@@ -152,6 +152,17 @@ class BaseCoach():
             "Active environment errors for this trajectory:\n"
             f"{bullet_list}"
         )
+    
+    def _get_text_constraints_before_stage(self, stage_id: int, stages_description: List) -> List[str]:
+        # Constraints are carried by text-only stages completed before the current one.
+        # We keep this legacy context because the existing failure prompts expect it.
+        constraints: List[str] = []
+        for idx, stage_description in enumerate(stages_description):
+            if idx >= stage_id:
+                break
+            if stage_description.get("has_constraints", False):
+                constraints.append(stage_description["instruction"])
+        return constraints
 
     def _get_current_stage_steps(self, request: CoachingRequest) -> List[TrajectoryStep]:
         return [step for step in request.steps if step.in_current_stage]

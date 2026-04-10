@@ -246,6 +246,10 @@ class CoachingRouter:
         steps: List[TrajectoryStep],
         terminal_event: CoachingTerminalEvent,
     ) -> List[Tuple[RepairFocus, Node]]:
+        """
+        Build a list of repair focus, each associated with a node.
+        This is where we decide the "sub-type" of failure we are aiming to.
+        """
         current_stage_steps = [step for step in steps if step.in_current_stage]
         if len(current_stage_steps) == 0:
             raise RuntimeError("Trying to diagnose an empty current-stage trajectory")

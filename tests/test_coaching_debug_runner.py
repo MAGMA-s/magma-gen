@@ -217,6 +217,55 @@ def _build_multi_request_case() -> CoachingDebugCase:
     )
 
 
+def _build_generic_failure_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Clean the cubes."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I will take a cube first.",
+        say="Taking the blue cube.",
+        action={"name": "take", "arguments": {"target": "blue_cube"}},
+    )
+    first_node.set_step_summary(_make_summary(ToolErrorFlag.NONE))
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation("The blue cube is now in hand."),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="Now place it in the red box.",
+        say="Placing the held cube in the red box.",
+        action={"name": "place", "arguments": {"target": "red_box"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The wrong cube was placed in the red box.",
+            "previous_tool_call": {"name": "place", "arguments": {"target": "red_box"}},
+        },
+    )
+
+
 def test_debug_runner_executes_format_case_and_collects_trace() -> None:
     client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
     runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
@@ -243,14 +292,34 @@ def test_debug_runner_executes_failure_case_with_two_payloads() -> None:
     result = runner.run_case("failure_case", _build_failure_case(), timeout_s=1.0)
 
     assert [trace.payload_class for trace in result.traces] == [
-        "DiagnosticFailure",
-        "FixActionStage",
+        "BadCallDiagnosticPayload",
+        "BadCallFixPayload",
     ]
     assert result.fixed_answers[0].proposed_answer == {
         "think": "fixed-think",
         "say": "fixed-say",
         "action": {},
     }
+
+
+def test_debug_runner_failure_diagnostic_trace_includes_queries() -> None:
+    client = _FakeClient([
+        '{"error_step": 1, "error_description": "The wrong cube was selected."}',
+        '{"think":"fixed-think","say":"fixed-say","action":{}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("generic_failure_case", _build_generic_failure_case(), timeout_s=1.0)
+
+    assert [trace.payload_class for trace in result.traces] == [
+        "FailureDiagnosticPayload",
+        "FailureFixPayload",
+    ]
+    trajectory = result.traces[0].payload_dict["trajectory"]
+    assert "QUERY 1: Clean the cubes." in trajectory
+    assert "ACTION 1: {'name': 'take', 'arguments': {'target': 'blue_cube'}}" in trajectory
+    assert "QUERY 2: The blue cube is now in hand." in trajectory
+    assert "ACTION 2: {'name': 'place', 'arguments': {'target': 'red_box'}}" in trajectory
 
 
 def test_debug_runner_requires_request_index_when_multiple_requests_exist() -> None:

@@ -1,17 +1,25 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Optional
+from typing import Any, List, Optional
 import json, logging
 from concurrent.futures import Future
 
 from .coach_base import SharedCoachingState
-from magma_core.protocol.payload.coaching_payload import FixTextOnlyStage, DiagnosticFailure, FixActionStage
+from magma_core.protocol.payload.bad_call_coaching import (
+    BadCallDiagnosticPayload,
+    BadCallFixPayload,
+)
+from magma_core.protocol.payload.failure_coaching import (
+    FailureDiagnosticPayload,
+    FailureFixPayload,
+    FailureTextOnlyFixPayload,
+)
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 
 from magma_gen.data_generator.data_graph import FixedAnswer
-from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent
+from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent, TrajectoryStep
 from .coach_base import BaseCoach
 
 class FailureCoaching(BaseCoach):
@@ -23,11 +31,13 @@ class FailureCoaching(BaseCoach):
     Allowing to propose a fixed version of the original data ensuring completion.
     """
 
-    current_payload : Optional[DiagnosticFailure]
+    current_payload: Optional[Any]
+    fixed_node: Optional[AgentNode]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
+        self.fixed_node = None
         self.logger = logging.getLogger("COACHING.FAILURE")
 
     def build_payload(
@@ -59,13 +69,16 @@ class FailureCoaching(BaseCoach):
             target_step = self._find_running_step(request, request.target_node.get_id())
             if target_step is None:
                 raise RuntimeError("Unable to recover target step for text-only coaching")
-            payload = FixTextOnlyStage(
+            payload = FailureTextOnlyFixPayload(
                 stage_description=stage_description,
                 model_answer=request.target_node.get_data(),
                 user_instruction=target_step.query,
                 memory=target_step.memory,
                 id=0,
             )
+            if not isinstance(request.target_node, AgentNode):
+                raise RuntimeError("Text-only coaching currently supports only AgentNode targets")
+            self.fixed_node = request.target_node
             self.shared_state.submit(payload, callback=self._on_failure_correction)
             return True
 
@@ -77,44 +90,95 @@ class FailureCoaching(BaseCoach):
             raise RuntimeError("Unable to recover target step for failure coaching")
 
         set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, stages_description)
-        payload = DiagnosticFailure(
-            stage_description=stage_description,
-            model_answer=request.target_node.get_data(),
-            user_instruction=target_step.query,
-            memory=set_of_constraints,
-            dual_mode=False,
-            tools=tools,
-            attributes=request.target_node.get_situation().attributes,
-            id=0,
-        )
+        if request.focus == RepairFocus.BAD_CALL_FIX:
+            payload = BadCallDiagnosticPayload(
+                stage_description=stage_description,
+                model_answer=request.target_node.get_data(),
+                user_instruction=target_step.query,
+                memory=set_of_constraints,
+                tools=tools,
+                attributes=request.target_node.get_situation().attributes,
+                id=0,
+            )
+            self.fixed_node = request.target_node
+        else:
+            payload = FailureDiagnosticPayload(
+                task_description=stage_description,
+                original_instruction=request.steps[0].query,
+                original_memory=request.steps[0].memory,
+                trajectory=self._build_failure_trajectory(request),
+                dual_mode=False,
+                id=0,
+            )
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new payload while precedent is still active")
         self.current_payload = payload
         self.shared_state.submit(payload, callback=self._on_action_diagnostic)
         return True
 
-    def _get_text_constraints_before_stage(self, stage_id: int, stages_description: List) -> List[str]:
-        # Constraints are carried by text-only stages completed before the current one.
-        # We keep this legacy context because the existing failure prompts expect it.
-        constraints: List[str] = []
-        for idx, stage_description in enumerate(stages_description):
-            if idx >= stage_id:
-                break
-            if stage_description.get("has_constraints", False):
-                constraints.append(stage_description["instruction"])
-        return constraints
+    
+
+    def _build_failure_trajectory(self, request: CoachingRequest) -> List[tuple[str, str, bool]]:
+        trajectory: List[tuple[str, str, bool]] = []
+
+        for step in request.steps:
+            trajectory.append(("QUERY", step.query, step.in_current_stage))
+            trajectory.append(("ACTION", str(step.answer["action"]), step.in_current_stage))
+            if step.in_current_stage and step.memory_update is not None:
+                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.in_current_stage))
+
+        return trajectory
+
+    def _get_generic_failure_target_step(
+        self,
+        list_messages: List[dict],
+        request: CoachingRequest,
+    ) -> TrajectoryStep:
+        current_stage_steps = self._get_current_stage_steps(request)
+        fallback_step = current_stage_steps[-1]
+
+        try:
+            out_dict = json.loads(list_messages[-1]["content"])
+            error_step = int(out_dict["error_step"])
+            step_index = error_step - 1
+            if step_index < 0 or step_index >= len(current_stage_steps):
+                raise RuntimeError("Failure diagnosis selected an out-of-range step")
+            return current_stage_steps[step_index]
+        except Exception as exc:
+            self.logger.warning(
+                "Failure diagnostic for node %d did not yield a valid causal step, falling back to terminal step: %s",
+                request.terminal_node.get_id(),
+                exc,
+            )
+            return fallback_step
     
     def _on_action_diagnostic(self, fut : Future):
         _, list_messages = fut.result()
         if self.current_payload is None:
             raise RuntimeError("Getting a diagnostic but current payload is None")
-        # print("DIAGNOSTIC :\n", list_messages[-1]["content"])
-        payload = FixActionStage(
-            list_messages,
-            attributes=self.current_payload.attributes,
-            tools=self.current_payload.tools,
-            id = 0
-        )
+        request = self.shared_state.get_sended_view()
+
+        if request.focus == RepairFocus.BAD_CALL_FIX:
+            payload = BadCallFixPayload(
+                list_messages,
+                attributes=self.current_payload.attributes,
+                tools=self.current_payload.tools,
+                id=0,
+            )
+        else:
+            target_step = self._get_generic_failure_target_step(list_messages, request)
+            if not isinstance(target_step.node, AgentNode):
+                raise RuntimeError("Generic failure correction currently supports only AgentNode targets")
+            self.fixed_node = target_step.node
+            payload = FailureFixPayload(
+                old_messages=list_messages,
+                original_query=request.steps[0].query,
+                current_query=target_step.query,
+                current_memory=target_step.memory,
+                model_answer=target_step.node.get_data(),
+                dual_mode=False,
+                id=0,
+            )
         self.shared_state.submit(payload, callback=self._on_failure_correction)
         
     
@@ -137,6 +201,8 @@ class FailureCoaching(BaseCoach):
             
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
+            self.current_payload = None
+            self.fixed_node = None
             self.shared_state.force_stop_coaching()
             return
             
@@ -154,7 +220,7 @@ class FailureCoaching(BaseCoach):
 
         self.logger.info(
             "Completed failure coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
-            request.target_node.get_id(),
+            self.fixed_node.get_id() if self.fixed_node is not None else request.target_node.get_id(),
             request.stage_id,
             request.focus.value,
             len(to_remove) + 1,
@@ -162,8 +228,10 @@ class FailureCoaching(BaseCoach):
             len(waitings),
         )
         self.current_payload = None
+        fixed_node = self.fixed_node if self.fixed_node is not None else request.target_node
+        self.fixed_node = None
         self.shared_state.add_fixed_answer(FixedAnswer(
-                fixed_node=request.target_node,
+                fixed_node=fixed_node,
                 proposed_answer={
                     "think":think,
                     "say" : say,
