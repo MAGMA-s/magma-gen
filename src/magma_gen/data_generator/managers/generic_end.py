@@ -8,12 +8,13 @@ import logging
 from dataclasses import dataclass
 
 from ..data_graph import FixedAnswer
-from .coaching import CoachingManager
+from ..coaching import CoachingManager
+from ..coaching.coach_structure import CoachingTerminalEvent, StepStatusSummary
 from .generic_graph import BaseGraphManager
 from .counter import CounterManager, FinishedTrajectory
 
 from magma_core.base.data_structures import (
-     ToolStatus, StageSuccess, StageState, 
+     ToolStatus, StageSuccess, StageState, ToolErrorFlag,
       UserInstruction,  StatusReturn, EmptyInstruction
 )
 from magma_core.workers import LMWorker
@@ -109,18 +110,19 @@ class BaseNodeEndManager(ABC):
 
         return True
 
-    def _mark_node_sent_to_coaching(self, commander_node: Any, stage_id: int):
+    def _mark_node_sent_to_coaching(self, commander_node: Any, stage_id: int, nb_requests: int):
         # The counter update is kept here so every coaching entry point shares
         # the same logging and the pending budget reported in the logs matches
         # the exact state seen by the rest of the pipeline.
-        self.counter_manager.count_coaching_per_stage(stage_id)
+        self.counter_manager.count_coaching_per_stage(stage_id, nb_requests)
         budget = self.counter_manager.get_coaching_budget(stage_id)
         self.logger.info(
             (
-                "Node %d sent to coaching for stage %d (node stage %d). "
+                "Node %d sent %d coaching request(s) for stage %d (node stage %d). "
                 "Pending coaching=%d, completed=%d, success=%d, unproven=%d"
             ),
             commander_node.id,
+            nb_requests,
             stage_id,
             commander_node.get_stage_id(),
             budget.pending,
@@ -128,6 +130,96 @@ class BaseNodeEndManager(ABC):
             budget.success,
             budget.unproven,
         )
+
+    def _attach_step_summary(self, commander_node: Any, status: ToolStatus) -> None:
+        commander_node.set_step_summary(
+            StepStatusSummary(
+                error_flags=status.error_flags.copy(),
+                results=status.result.copy(),
+                stage_success=status.stage_success,
+                stage_state=status.stage_state,
+            )
+        )
+
+    def _has_single_bad_call_summary(self, commander_node: Any) -> bool:
+        step_summary = getattr(commander_node, "step_summary", None)
+        if step_summary is None or not step_summary.is_single_tool():
+            return False
+        return step_summary.get_single_error_flag() == ToolErrorFlag.BAD_CALL
+
+    def _prune_consecutive_bad_calls(
+        self,
+        commander_node: Any,
+        status: ToolStatus,
+    ) -> None:
+        """
+        Force the exceed of a trajectory in case of two consecutively bad call.
+        It will be handled by the bad-call coach as one fix-with-recovery request.
+        """
+        if not status.has_single_error_flag(ToolErrorFlag.BAD_CALL):
+            return
+
+        parent_running_node = commander_node.get_last_commander_parent()
+        if parent_running_node is None:
+            return
+
+        if parent_running_node.get_stage_id() != commander_node.get_stage_id():
+            return
+
+        if not self._has_single_bad_call_summary(parent_running_node):
+            return
+
+        self.logger.info(
+            (
+                "Force exceeded pruning on node %d stage %d because it repeats a consecutive "
+                "single-tool bad_call after parent node %d"
+            ),
+            commander_node.get_id(),
+            commander_node.get_stage_id(),
+            parent_running_node.get_id(),
+        )
+        status.stage_success = StageSuccess.ONGOING
+        status.stage_state = StageState.EXCEEDED
+
+    def _try_enqueue_terminal_coaching(
+        self,
+        commander_node: Any,
+        terminal_event: Optional[CoachingTerminalEvent],
+        stage_id: int,
+        status_dict: Optional[Dict],
+        error_descriptions: Optional[List[str]],
+    ) -> int:
+        if terminal_event is None or not self._can_send_to_coaching(commander_node, stage_id):
+            return 0
+
+        added = self.coaching_manager.enqueue_terminal_node(  # type: ignore[union-attr]
+            commander_node,
+            terminal_event,
+            status_dict=status_dict,
+            error_descriptions=error_descriptions,
+        )
+        if added > 0:
+            self._mark_node_sent_to_coaching(commander_node, stage_id, added)
+        return added
+
+    def try_enqueue_format_coaching(self, commander_node: Any) -> int:
+        stage_id = commander_node.get_stage_id()
+        if not self._can_send_to_coaching(commander_node, stage_id):
+            return 0
+
+        added = self.coaching_manager.enqueue_format_node(  # type: ignore[union-attr]
+            commander_node,
+        )
+        if added > 0:
+            self._mark_node_sent_to_coaching(commander_node, stage_id, added)
+        return added
+
+    def _is_valid_coaching_proposal(self, proposed_answer: Optional[Dict[str, Any]]) -> bool:
+        if proposed_answer is None:
+            return False
+        if proposed_answer.get("think") is None or proposed_answer.get("say") is None:
+            return False
+        return isinstance(proposed_answer.get("action"), dict)
 
     @abstractmethod
     def has_coaching_pending(self) -> bool:
@@ -137,25 +229,32 @@ class BaseNodeEndManager(ABC):
     def extract_coaching_pending_nodes(self, max_update_size : int) -> List:
         raise NotImplementedError("This is not supported for this type of end manager")
     
+
+    ######## HANDLING END OF NODE FROM MANISKILL #############
+
     def node_ended(self, node_id : int, status : ToolStatus) -> bool:
         """
         Mark the node as ended and compute pending updates.
         """
 
         commander_node = self.graph_manager.node_ended(node_id)
+        self._prune_consecutive_bad_calls(commander_node, status)
 
-        if status.mess == None:
-            status_dict = {}
-        else :
+        status_dict: Optional[Dict]
+        if status.mess is None:
+            status_dict = None
+        else:
             status_dict = self.graph_manager._build_status(status, commander_node)
 
-        if status.has_single_planning_errors():
+        self._attach_step_summary(commander_node, status)
+
+        if status.has_single_planner_error():
             commander_node.mark_a_planning_error()
  
         # print(commander_node.answer.to_dict())
         # print(commander_node.to_string())
 
-        # Look if the step is finish
+        ######### SUCCESS ###############
         if status.stage_success == StageSuccess.FINISH:
             precedent_situation = commander_node.get_situation()
             next_situation = status.get_mixed_next_situation(precedent_situation)
@@ -165,23 +264,22 @@ class BaseNodeEndManager(ABC):
 
             override_status = None
 
-            if status.stage_state == StageState.ACCEPTABLE or status.stage_state == StageState.EXCEEDED: #This means that the current agent steps has took more steps than targetted
-                
-                if commander_node.got_a_planning_error():
-                    # That's mean we have suceed even under a planning error.
-                    commander_node.mark_as_optimal()
-                else:
-                    if self._can_send_to_coaching(commander_node, status.stage_id):
-                        #create an optimized data
-                        added = self.coaching_manager.add_non_optimal_trajectory( # type: ignore[union-attr]
-                            commander_node,
-                            error_descriptions=status.error_descriptions,
-                        )
-                        if added:
-                            self._mark_node_sent_to_coaching(commander_node, status.stage_id)
-                    commander_node.mark_as_non_optimal()
+            # 1 - Verify Optimality
+
+            if status.stage_state == StageState.ACCEPTABLE or status.stage_state == StageState.EXCEEDED:
+                #This means that the current agent steps has took more steps than targetted
+                self._try_enqueue_terminal_coaching(
+                    commander_node,
+                    CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+                    status.stage_id,
+                    status_dict,
+                    status.error_descriptions,
+                )
+                commander_node.mark_as_non_optimal()
             else:
                 commander_node.mark_as_optimal()
+
+            # 2 - Pass to the next stage
 
             if next_situation is None:
                 self.logger.info("Node %d has completed the full task", node_id)
@@ -203,7 +301,7 @@ class BaseNodeEndManager(ABC):
                 self.graph_manager.create_alt_situation_node(
                     next_situation = next_situation,
                     parent = commander_node,
-                    return_status=status_dict,
+                    return_status=status_dict or {},
                     attributes_modification=status.attributes_modif
                 )
                 self._record_completion_route(
@@ -229,109 +327,88 @@ class BaseNodeEndManager(ABC):
                 )
             return True
             
-        # if failure   
+        ############ FAILURE (Catastrophic) ###########
         elif status.stage_success == StageSuccess.FAILED:
-            routed_to_coaching = False
-            if self._can_send_to_coaching(commander_node, status.stage_id):
-                if commander_node.got_a_planning_error():
-                    added = self.coaching_manager.add_planning_error_trajectory( # type: ignore[union-attr]
-                        commander_node,
-                        status_dict,
-                        error_descriptions=status.error_descriptions,
-                    )
-                else:
-                    added = self.coaching_manager.add_failed_trajectory( # type: ignore[union-attr]
-                        commander_node,
-                        status.stage_id,
-                            exceeds=False,
-                            error_descriptions=status.error_descriptions,
-                        )
-                if added:
-                    self._mark_node_sent_to_coaching(commander_node, status.stage_id)
-                    routed_to_coaching = True
+            queued_coaching_requests = self._try_enqueue_terminal_coaching(
+                commander_node,
+                CoachingTerminalEvent.FAILURE,
+                status.stage_id,
+                status_dict,
+                status.error_descriptions,
+            )
             commander_node.mark_as_error()
             self._record_completion_route(
                 node_id=node_id,
                 stage_id=status.stage_id,
-                route="failure->coaching" if routed_to_coaching else "failure",
+                route="failure->coaching" if queued_coaching_requests > 0 else "failure",
             )
             return True
 
+        ########### ONGOING (Stage not done) ###########
         else : #step is ongoing
-
+            
+            # 1 - Verify if exceeded
             if status.stage_state == StageState.EXCEEDED or status.stage_state == StageState.EXCEEDED_OPTIMAL:
                 #no success and step exceed
-                routed_to_coaching = False
-                if self._can_send_to_coaching(commander_node, status.stage_id):
-                    if commander_node.got_a_planning_error():
-                        added = self.coaching_manager.add_planning_error_trajectory( # type: ignore[union-attr]
-                            commander_node,
-                            status_dict,
-                            error_descriptions=status.error_descriptions,
-                        )
-                    else:
-                        added = self.coaching_manager.add_failed_trajectory( # type: ignore[union-attr]
-                            commander_node,
-                            status.stage_id,
-                            exceeds=True,
-                            error_descriptions=status.error_descriptions,
-                        )
-                    if added:
-                        self._mark_node_sent_to_coaching(commander_node, status.stage_id)
-                        routed_to_coaching = True
+                queued_coaching_requests = self._try_enqueue_terminal_coaching(
+                    commander_node,
+                    CoachingTerminalEvent.EXCEEDED,
+                    status.stage_id,
+                    status_dict,
+                    status.error_descriptions,
+                )
                 commander_node.mark_as_error()
                 self._record_completion_route(
                     node_id=node_id,
                     stage_id=status.stage_id,
-                    route="exceeded->coaching" if routed_to_coaching else "exceeded",
+                    route="exceeded->coaching" if queued_coaching_requests > 0 else "exceeded",
                 )
                 return True
             
+            # 2 - If not exceeded, We verify if the node had an action.
             action = commander_node.get_data()['action']
             if action == {}: #No tool called - need for user answer
                 task_scenario = commander_node.get_situation().user_scenario
-                if task_scenario == "none": #No user scenario defined - meaning the model is supposed to take an action here.
-                    # print("- EXIT (empty call)")7
-                    routed_to_coaching = False
+                
+                if task_scenario != "none": # Depreciated.
+                    raise NotImplementedError("We are working to un-use this")
+                    payload = SimulateUserPayload(
+                        user_scenario=task_scenario,
+                        model_answer=commander_node.get_data()['say'],
+                        id=node_id
+                    )
+
+                    self.graph_manager.add_new_running_nodes([commander_node])
                     self.logger.info(
-                        "Node %d on stage %d returned an empty action without user scenario and is marked as error",
+                        "Node %d on stage %d waits for simulated user answer (scenario=%s)",
                         node_id,
                         status.stage_id,
+                        task_scenario,
                     )
-                    if self._can_send_to_coaching(commander_node, status.stage_id):
-                        added = self.coaching_manager.add_failed_trajectory( # type: ignore[union-attr]
-                            commander_node,
-                            status.stage_id,
-                            exceeds=False,
-                            error_descriptions=status.error_descriptions,
-                        )
-                        if added:
-                            self._mark_node_sent_to_coaching(commander_node, status.stage_id)
-                            routed_to_coaching = True
-                    commander_node.mark_as_error()
-                    self._record_completion_route(
-                        node_id=node_id,
-                        stage_id=status.stage_id,
-                        route="empty-action->coaching" if routed_to_coaching else "empty-action",
-                    )
-                    return True
-                
-                raise NotImplementedError("We are working to un-use this")
-                payload = SimulateUserPayload(
-                    user_scenario=task_scenario,
-                    model_answer=commander_node.get_data()['say'],
-                    id=node_id
-                )
+                    self.worker.submit(payload, callback=self._on_user_answer_done)
 
-                self.graph_manager.add_new_running_nodes([commander_node])
+                # The agent does not call an action whereas it need to complete a goal.
                 self.logger.info(
-                    "Node %d on stage %d waits for simulated user answer (scenario=%s)",
+                    "Node %d on stage %d returned an empty action without user scenario and is marked as error",
                     node_id,
                     status.stage_id,
-                    task_scenario,
                 )
-
-                self.worker.submit(payload, callback=self._on_user_answer_done)
+                queued_coaching_requests = self._try_enqueue_terminal_coaching(
+                    commander_node,
+                    CoachingTerminalEvent.NO_ACTION,
+                    status.stage_id,
+                    status_dict,
+                    status.error_descriptions,
+                )
+                commander_node.mark_as_error()
+                self._record_completion_route(
+                    node_id=node_id,
+                    stage_id=status.stage_id,
+                    route="empty-action->coaching" if queued_coaching_requests > 0 else "empty-action",
+                )
+                return True
+                
+                
             else:
                 # a tool was executed, step is not finish so we continue
                 situation = commander_node.get_situation()
@@ -345,7 +422,7 @@ class BaseNodeEndManager(ABC):
                 self.graph_manager.create_situation_node(
                     situation,
                     parent_node=commander_node,
-                    override_instruction=StatusReturn(status_dict) if status_dict else None,
+                    override_instruction=StatusReturn(status_dict) if status_dict is not None else None,
                     reset_step=False,
                 )
             # print(f"The env {env_id} prending update : ", status_dict)

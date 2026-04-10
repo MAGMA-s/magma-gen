@@ -1,39 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
-
-from .node import Node
-from .dual_agent_node import CommanderNode
-from .single_agent_node import AgentNode
+from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Union, Tuple
+from typing import Dict, Optional, TYPE_CHECKING
+from magma_core.base.data_structures import StageState, StageSuccess, ToolErrorFlag
 
-@dataclass
-class CoachingTrajectory:
-    node : Union[CommanderNode,AgentNode]
-    traj_id : List[int]
-    original_memory : List[str]
-    error_descriptions : List[str] = field(default_factory=list, kw_only=True)
-
-@dataclass
-class WaitingTrajectory(CoachingTrajectory):
-    trajectory : List[Tuple[str,str,bool]] # first str - "ACTION"/"QUERY"/"MEMORY" / 2dn str is the content / 3rd is set to True if it's from the current stage
-
-@dataclass
-class FailedTrajectory(CoachingTrajectory):
-    stage_id : int
-    model_answer : Dict
-    user_instruction : str
-
-@dataclass
-class ActionFailedTrajectory(FailedTrajectory):
-    dual : bool
-
-@dataclass
-class RecoverTrajectory(CoachingTrajectory):
-    base_for_repeat : Optional[Dict]
-    failed_node : Union[CommanderNode,AgentNode]
-    status_dict : Dict
+if TYPE_CHECKING:
+    from .node import Node
 
 @dataclass
 class FixedAnswer:
@@ -44,3 +18,18 @@ class FixedAnswer:
     #Allows to specify additional params (specific to coaching)
     add_params : Dict = field(default_factory=dict)
     
+
+@dataclass
+class StepStatusSummary:
+    error_flags: list[ToolErrorFlag]
+    results: list[bool]
+    stage_success: StageSuccess
+    stage_state: StageState
+
+    def is_single_tool(self) -> bool:
+        return len(self.error_flags) == 1 and len(self.results) == 1
+
+    def get_single_error_flag(self) -> Optional[ToolErrorFlag]:
+        if len(self.error_flags) != 1:
+            return None
+        return self.error_flags[0]

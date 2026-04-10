@@ -7,7 +7,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 import threading
 
-from magma_gen.data_generator.managers.coaching.coaching import CoachingManager
+from magma_gen.data_generator.coaching.coaching import CoachingManager
 from magma_gen.data_generator.managers.counter import CounterManager
 from magma_gen.data_generator.managers.generic_graph import BaseGraphManager
 from magma_gen.data_generator.data_graph import FixedAnswer
@@ -68,17 +68,17 @@ class DualNodeEndManager(BaseNodeEndManager):
                 answer.proposed_answer is not None,
             )
 
-            if answer.proposed_answer is None:
-                # The coaching attempt really happened, but it did not yield a
-                # reusable fix. It still consumes budget for this stage.
+            if not self._is_valid_coaching_proposal(answer.proposed_answer):
                 self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
                 self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved)
-                self.logger.info(
-                    "Coaching finished without reusable proposal for node=%d stage=%d",
+                self.logger.warning(
+                    "Coaching returned an invalid proposal for node=%d stage=%d; skipping reinjection",
                     answer.fixed_node.get_id(),
                     stage_id,
                 )
                 continue
+            if answer.proposed_answer is None:
+                raise RuntimeError("Impossible fail")
 
             if isinstance(answer.fixed_node, CommanderNode):
                 status_dict = answer.add_params.get("status_dict", None)
@@ -134,16 +134,24 @@ class DualNodeEndManager(BaseNodeEndManager):
                 # print(f"RECEPT new coaching node {node_id} from {answer.fixed_node.id} at stage {stage_id} - removing {answer.traj_solved}")
                 s_node.add_child(n)
                 n.mark_as_special()
-                # The new commander node is the concrete output of the coaching
-                # attempt, so we tag it to attribute later successful
-                # descendants back to this exact attempt.
-                attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
-                if attempt_id is not None:
-                    n.add_coaching_attempt_id(attempt_id)
-                self.coaching_pending.put(n)
+                if n.is_bad():
+                    self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
+                    self.logger.warning(
+                        "Coaching reinjection for node=%d stage=%d produced a malformed commander answer; keeping the node as a dead leaf",
+                        answer.fixed_node.get_id(),
+                        stage_id,
+                    )
+                else:
+                    # The new commander node is the concrete output of the coaching
+                    # attempt, so we tag it to attribute later successful
+                    # descendants back to this exact attempt.
+                    attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+                    if attempt_id is not None:
+                        n.add_coaching_attempt_id(attempt_id)
+                    self.coaching_pending.put(n)
 
                 pre_child_data = answer.add_params.get("pre_child",None)
-                if pre_child_data is not None:
+                if pre_child_data is not None and not n.is_bad():
                     if not status_dict:
                         raise RuntimeError("A pre child data must have a status dict specified to build the situation")
                     old_situation = n.get_situation() #equal to n_situ

@@ -1,0 +1,449 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026, Loan Bernat
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+from queue import Queue
+from types import SimpleNamespace
+
+from magma_core.base.data_structures import Situation, UserInstruction
+from magma_gen.data_generator.coaching.coach_format import FormatCoaching
+from magma_gen.data_generator.coaching.coaching import CoachingManager
+from magma_gen.data_generator.coaching.coach_structure import (
+    CoachingTerminalEvent,
+    RepairFocus,
+)
+from magma_gen.data_generator.coaching.router import CoachingRouter
+from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph.single_agent_node import (
+    AgentNode,
+    CompleteSituationNode as SingleSituationNode,
+)
+from magma_gen.data_generator.data_graph.dual_agent_node import (
+    CommanderNode,
+    CompleteSituationNode as DualSituationNode,
+)
+
+_MANAGERS_PATH = Path(__file__).resolve().parents[1] / "src/magma_gen/data_generator/managers"
+
+_executor_stub = types.ModuleType("magma_gen.executor")
+
+
+class _ToolsGenExecutor:
+    pass
+
+
+_executor_stub.ToolsGenExecutor = _ToolsGenExecutor
+sys.modules.setdefault("magma_gen.executor", _executor_stub)
+
+_managers_pkg = types.ModuleType("magma_gen.data_generator.managers")
+_managers_pkg.__path__ = [str(_MANAGERS_PATH)]
+sys.modules.setdefault("magma_gen.data_generator.managers", _managers_pkg)
+
+for package_name, package_path in (
+    ("magma_gen.data_generator.managers.single_agent", _MANAGERS_PATH / "single_agent"),
+    ("magma_gen.data_generator.managers.dual_agent", _MANAGERS_PATH / "dual_agent"),
+):
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(package_path)]
+    sys.modules.setdefault(package_name, package)
+
+
+def _load_module(module_name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load module {module_name}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+BaseNodeEndManager = _load_module(
+    "magma_gen.data_generator.managers.generic_end",
+    _MANAGERS_PATH / "generic_end.py",
+).BaseNodeEndManager
+SingleNodeEndManager = _load_module(
+    "magma_gen.data_generator.managers.single_agent.end",
+    _MANAGERS_PATH / "single_agent" / "end.py",
+).SingleNodeEndManager
+DualNodeEndManager = _load_module(
+    "magma_gen.data_generator.managers.dual_agent.end",
+    _MANAGERS_PATH / "dual_agent" / "end.py",
+).DualNodeEndManager
+SingleAgentManager = _load_module(
+    "magma_gen.data_generator.managers.single_agent.single_agent",
+    _MANAGERS_PATH / "single_agent" / "single_agent.py",
+).SingleAgentManager
+DualAgentManager = _load_module(
+    "magma_gen.data_generator.managers.dual_agent.dual_agent",
+    _MANAGERS_PATH / "dual_agent" / "dual_agent.py",
+).DualAgentManager
+
+
+def _make_situation(query: str) -> Situation:
+    return Situation(
+        memory=[f"memory::{query}"],
+        preserved_memory_indices=[],
+        attributes={"room": "kitchen"},
+        instruction=UserInstruction(query),
+        flag_answer_to_user=False,
+        user_scenario="none",
+    )
+
+
+def _build_single_bad_node(with_parent: bool = False) -> AgentNode:
+    root = SingleSituationNode(_make_situation("q0"))
+    if not with_parent:
+        return AgentNode(
+            parent=root,
+            stage_id=0,
+            id=1,
+            think="think-1",
+            say="say-1",
+            action="bad-action",
+        )
+
+    first = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={},
+    )
+    root.add_child(first)
+    second_situation = SingleSituationNode(
+        _make_situation("q1"),
+        parent=first,
+        reset_step=False,
+    )
+    first.add_child(second_situation)
+    return AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="think-2",
+        say="say-2",
+        action="bad-action",
+    )
+
+
+def _build_dual_bad_node() -> CommanderNode:
+    root = DualSituationNode(_make_situation("q0"))
+    return CommanderNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action="bad-action",
+    )
+
+
+def _build_router() -> CoachingRouter:
+    router = CoachingRouter()
+    router.set_descriptions(
+        {
+            "task_description": "task",
+            "stages_description": [
+                {
+                    "goal_description": "goal",
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": False,
+                    "composite": [],
+                }
+            ],
+        }
+    )
+    return router
+
+
+class _FakeWorker:
+    def submit(self, payload, callback):
+        return None
+
+
+class _FakeCounterManager:
+    def __init__(self) -> None:
+        self.coaching_count = 0
+        self.registered = []
+        self.deleted = []
+
+    def get_coaching_budget(self, stage_id):
+        return SimpleNamespace(pending=0, unproven=0, completed=0, success=0)
+
+    def count_coaching_per_stage(self, stage_id, nb=1):
+        self.coaching_count += nb
+
+    def register_completed_coaching(self, stage_id, track_future_success):
+        self.registered.append((stage_id, track_future_success))
+        return None
+
+    def del_coaching_per_stage(self, stage_id, nb):
+        self.deleted.append((stage_id, nb))
+
+
+class _FakeGraphManager:
+    def __init__(self) -> None:
+        self.running_added = []
+        self.additional_added = []
+        self.pending_nodes = []
+        self.next_node_id = 100
+
+    def extract_pending_nodes(self, max_update_size):
+        out = self.pending_nodes[:max_update_size]
+        self.pending_nodes = self.pending_nodes[max_update_size:]
+        return out
+
+    def add_new_running_nodes(self, running_nodes):
+        self.running_added.extend(running_nodes)
+
+    def add_additionals_nodes(self, nodes):
+        self.additional_added.extend(nodes)
+
+    def get_nb_remaining(self):
+        return len(self.pending_nodes) + len(self.running_added)
+
+    def get_new_node_id(self):
+        node_id = self.next_node_id
+        self.next_node_id += 1
+        return node_id
+
+
+class _FakeToolExecutor:
+    def get_tools(self):
+        return [{"name": "take"}, {"name": "place"}]
+
+
+class _FakeNodeManager:
+    def __init__(self) -> None:
+        self.queued = []
+
+    def try_enqueue_format_coaching(self, node):
+        self.queued.append(node)
+        return 1
+
+    def has_coaching_pending(self):
+        return False
+
+    def extract_coaching_pending_nodes(self, max_update_size):
+        return []
+
+
+class _FakeGraphForEnd:
+    def __init__(self) -> None:
+        self.next_node_id = 200
+
+    def get_new_node_id(self):
+        node_id = self.next_node_id
+        self.next_node_id += 1
+        return node_id
+
+    def _build_history(self, *args, **kwargs):
+        return []
+
+
+class _FakeFormatCoachingManager:
+    def __init__(self, queued_requests: int) -> None:
+        self.queued_requests = queued_requests
+        self.events = []
+
+    def enqueue_format_node(self, node):
+        self.events.append(node)
+        return self.queued_requests
+
+
+class _FormatEndManager(BaseNodeEndManager):
+    def has_coaching_pending(self) -> bool:
+        return False
+
+    def extract_coaching_pending_nodes(self, max_update_size: int):
+        return []
+
+    def add_coaching_nodes(self, coaching_answers):
+        return None
+
+
+def _drain_queue(queue: Queue) -> None:
+    while not queue.empty():
+        queue.get()
+
+
+def test_router_builds_format_request_without_step_summary() -> None:
+    bad_node = _build_single_bad_node(with_parent=True)
+    router = _build_router()
+
+    requests = router.build_format_requests(bad_node)
+
+    assert len(requests) == 1
+    request = requests[0]
+    assert request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR
+    assert request.focus == RepairFocus.FORMAT_FIX
+    assert request.invalid_answer == bad_node.get_data()["bad_answer"]
+    assert request.steps == []
+    assert request.traj_id == [1, 2]
+
+
+def test_coaching_manager_enqueue_format_node_builds_requests() -> None:
+    bad_node = _build_single_bad_node()
+    manager = CoachingManager(ollama_worker=_FakeWorker())  # type: ignore[arg-type]
+    manager.set_descriptions(
+        {
+            "task_description": "task",
+            "stages_description": [{"goal_description": "goal", "composite": [], "linked_to_prev": False}],
+        },
+        [{"name": "take"}],
+    )
+
+    captured = []
+
+    def _capture(requests):
+        captured.extend(requests)
+        return len(requests)
+
+    manager._add_requests = _capture  # type: ignore[method-assign]
+
+    queued = manager.enqueue_format_node(bad_node)
+
+    assert queued == 1
+    assert len(captured) == 1
+    assert captured[0].focus == RepairFocus.FORMAT_FIX
+    assert captured[0].terminal_event == CoachingTerminalEvent.FORMAT_ERROR
+
+
+def test_try_enqueue_format_coaching_counts_stage_budget() -> None:
+    bad_node = _build_single_bad_node()
+    counter_manager = _FakeCounterManager()
+    coaching_manager = _FakeFormatCoachingManager(queued_requests=2)
+    manager = _FormatEndManager(
+        graph_manager=SimpleNamespace(),
+        coaching_manager=coaching_manager,  # type: ignore[arg-type]
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+
+    queued = manager.try_enqueue_format_coaching(bad_node)
+
+    assert queued == 2
+    assert counter_manager.coaching_count == 2
+    assert coaching_manager.events == [bad_node]
+
+
+def test_single_agent_bad_output_queues_format_coaching_and_not_executor() -> None:
+    graph_manager = _FakeGraphManager()
+    node_manager = _FakeNodeManager()
+    root = SingleSituationNode(_make_situation("q0"))
+    graph_manager.pending_nodes = [root]
+
+    manager = SingleAgentManager(
+        server_address="http://unused",
+        number_of_branch=1,
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        node_end_manager=node_manager,  # type: ignore[arg-type]
+        tool_executor=_FakeToolExecutor(),  # type: ignore[arg-type]
+    )
+    manager.send_to_container = lambda payload, mode="chat": {  # type: ignore[method-assign]
+        "think": ["think"],
+        "say": ["say"],
+        "action": ["bad-action"],
+    }
+
+    out = manager._send_pending_to_model()
+
+    assert out == {}
+    assert len(node_manager.queued) == 1
+    assert node_manager.queued[0].is_bad()
+    assert graph_manager.running_added == []
+
+
+def test_dual_agent_bad_output_queues_format_coaching_and_not_executor() -> None:
+    graph_manager = _FakeGraphManager()
+    node_manager = _FakeNodeManager()
+    root = DualSituationNode(_make_situation("q0"))
+    graph_manager.pending_nodes = [root]
+
+    manager = DualAgentManager(
+        server_address="http://unused",
+        number_of_branch=1,
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        node_end_manager=node_manager,  # type: ignore[arg-type]
+        tool_executor=_FakeToolExecutor(),  # type: ignore[arg-type]
+    )
+    manager.send_to_container = lambda payload, mode="chat": {  # type: ignore[method-assign]
+        "think": ["think"],
+        "say": ["say"],
+        "action": ["bad-action"],
+    }
+
+    out = manager._send_pending_to_model()
+
+    assert out == {}
+    assert len(node_manager.queued) == 1
+    assert node_manager.queued[0].is_bad()
+    assert graph_manager.running_added == []
+
+
+def test_single_end_invalid_reinjection_is_not_queued() -> None:
+    fixed_node = _build_single_bad_node()
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            proposed_answer={"think": "new-think", "say": "new-say", "action": "bad-action"},
+            traj_solved=1,
+        )
+    ])
+
+    assert manager.coaching_pending.empty()
+    assert counter_manager.registered == [(0, False)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+def test_dual_end_valid_format_reinjection_is_queued_for_executor() -> None:
+    fixed_node = _build_dual_bad_node()
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = DualNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            proposed_answer={"think": "new-think", "say": "new-say", "action": {}},
+            traj_solved=1,
+        )
+    ])
+
+    assert not manager.coaching_pending.empty()
+    queued_node = manager.coaching_pending.get()
+    assert not queued_node.is_bad()
+    assert counter_manager.registered == [(0, True)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+def test_format_coach_parses_valid_and_invalid_answers() -> None:
+    coach = FormatCoaching(shared_state=SimpleNamespace())  # type: ignore[arg-type]
+
+    valid = coach._parse_corrected_answer('{"think":"t","say":"s","action":[{}]}')
+    invalid = coach._parse_corrected_answer('{"think":"t","say":"s","action":"bad"}')
+
+    assert valid == {"think": "t", "say": "s", "action": {}}
+    assert invalid is None

@@ -11,7 +11,7 @@ import logging
 
 from magma_core.base.data_structures import (
     Log, ToolStatus, EmptyToolCall, StageSuccess, ToolCall,
-    ToolInfos, WaitingTool, EnvCreationInfos, CommanderAnswer,
+    ToolInfos, WaitingTool, EnvCreationInfos, CommanderAnswer, ToolErrorFlag,
 )
 from magma_core.base.envs import DefaultEnv
 from magma_core.base.executor import ToolsBaseExecutor
@@ -202,7 +202,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     results, mess, att_modif = env_infos.build_return()
                     ts = ToolStatus(
                         result=results,
-                        planning_errors=[not r for r in results], #the inverse of results,
+                        error_flags=env_infos.get_error_flags(),
                         stage_id=env_infos.current_task_stage,
                         error_descriptions=env_infos.get_error_descriptions(),
                         mess=mess,
@@ -241,7 +241,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     env_infos : ToolInfos = env_snapshot[env_id]
                     tool_status = ToolStatus(
                         result = [False]*len(env_infos.tool_robots),
-                        planning_errors=[False]*len(env_infos.tool_robots),
+                        error_flags=[ToolErrorFlag.NONE]*len(env_infos.tool_robots),
                         error_descriptions=[""]*len(env_infos.tool_robots),
                         mess="",
                         next_situation=init_situation,
@@ -290,7 +290,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
   
                 tool_status = ToolStatus(
                     result = results,
-                    planning_errors= [not r for r in results], #the inverse of results
+                    error_flags=env_infos.get_error_flags(),
                     error_descriptions=env_infos.get_error_descriptions(),
                     mess=mess,
                     next_situation=init_situation,
@@ -323,7 +323,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
 
                 env_to_remove.append(env_id)
-                soft_reset.append(all(tool_status.planning_errors))
+                soft_reset.append(tool_status.all_error_flags_are(ToolErrorFlag.PLANNER_ERROR))
                 out[env_infos.node_id] = tool_status
                 self._log_executor_end(
                     env_infos.node_id,
@@ -372,7 +372,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             if not self.task_ref.is_stage_text_only(tool_infos.current_task_stage):
                 out[tool_infos.node_id] = ToolStatus(
                         result=[True],
-                        planning_errors=[False],
+                        error_flags=[ToolErrorFlag.NONE],
                         error_descriptions=[""],
                         stage_id= tool_infos.current_task_stage,
                         stage_state = self.task_ref.get_stage_state(
@@ -403,7 +403,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 if not full_empty:  # That's mean that an action was send to a textonly stage --> Catastrophic Errors
                     out[tool_infos.node_id] = ToolStatus(
                         result=[False]*len(names),
-                        planning_errors=[False]*len(names),
+                        error_flags=[ToolErrorFlag.NONE]*len(names),
                         error_descriptions=[""]*len(names),
                         stage_id= tool_infos.current_task_stage,
                         stage_success = StageSuccess.FAILED
@@ -453,7 +453,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             
             ts = ToolStatus(
                 result=[True],
-                planning_errors=[False],
+                error_flags=[ToolErrorFlag.NONE],
                 error_descriptions=[""],
                 stage_id= tool_infos.current_task_stage,
                 stage_state = self.task_ref.get_stage_state(
@@ -488,7 +488,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 )
                 ts = ToolStatus(
                     result=[True],
-                    planning_errors=[False],
+                    error_flags=[ToolErrorFlag.NONE],
                     error_descriptions=[""],
                     stage_id= tool_infos.current_task_stage,
                     stage_state = self.task_ref.get_stage_state(

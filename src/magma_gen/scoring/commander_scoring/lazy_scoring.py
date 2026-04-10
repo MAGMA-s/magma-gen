@@ -40,7 +40,7 @@ class LazyCommanderScorer(SpecificScorer):
     
     def build_leaf_comparison(self, answers : List[Dict], situations : List[Dict], stage : int, success : bool) -> BasePayload:
         ins_stage = stage
-        while self._task_description["stages_description"][ins_stage]["empty_instruction"]:
+        while ins_stage > 0 and self._task_description["stages_description"][ins_stage].get("linked_to_prev", False):
             ins_stage-=1
 
         return CompareLeafPayload(
@@ -55,7 +55,7 @@ class LazyCommanderScorer(SpecificScorer):
 
     def build_leaf_evaluation(self, answer : Dict, situations : List[Dict], stage : int, success : bool) -> BasePayload:
         ins_stage = stage
-        while self._task_description["stages_description"][ins_stage]["empty_instruction"]:
+        while ins_stage > 0 and self._task_description["stages_description"][ins_stage].get("linked_to_prev", False):
             ins_stage-=1
 
         return EvaluateLeafPayload(

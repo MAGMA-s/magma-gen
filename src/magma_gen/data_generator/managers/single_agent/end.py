@@ -46,18 +46,20 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 answer.traj_solved,
                 answer.proposed_answer is not None,
             )
-            if answer.proposed_answer is None:
+
+            if not self._is_valid_coaching_proposal(answer.proposed_answer):
                 # The coaching attempt really happened, but it did not produce a
                 # reusable correction. We still count it as "completed" so the
                 # stage budget can stop retrying endlessly.
                 self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
                 self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved)
-                self.logger.info(
-                    "Coaching finished without reusable proposal for node=%d stage=%d",
+                self.logger.warning(
+                    "Coaching returned an invalid proposal for node=%d stage=%d; skipping reinjection",
                     answer.fixed_node.get_id(),
                     stage_id,
                 )
                 continue
+            if answer.proposed_answer is None: raise RuntimeError("Impossible fail")
 
             if isinstance(answer.fixed_node, AgentNode):
                 # We verify if a status is specified 
@@ -102,17 +104,25 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 
                 # print("RECEPT new coaching  com nodes : ", n.get_data())
                 s_node.add_child(n)
-                self.coaching_pending.put(n)
                 n.mark_as_special()
-                # The injected coached node is the anchor we will later look
-                # for in successful descendants to credit this coaching.
-                attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
-                if attempt_id is not None:
-                    n.add_coaching_attempt_id(attempt_id)
+                if n.is_bad():
+                    self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
+                    self.logger.warning(
+                        "Coaching reinjection for node=%d stage=%d produced a malformed answer; keeping the node as a dead leaf",
+                        answer.fixed_node.get_id(),
+                        stage_id,
+                    )
+                else:
+                    self.coaching_pending.put(n)
+                    # The injected coached node is the anchor we will later look
+                    # for in successful descendants to credit this coaching.
+                    attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+                    if attempt_id is not None:
+                        n.add_coaching_attempt_id(attempt_id)
 
                 # We verify if there is a pre-build child for the node just created.
                 pre_child_data = answer.add_params.get("pre_child",None)
-                if pre_child_data is not None:
+                if pre_child_data is not None and not n.is_bad():
                     if not status_dict:
                         raise RuntimeError("A pre child data must have a status dict specified to build the situation")
                     old_situation = n.get_situation() #equal to n_situ

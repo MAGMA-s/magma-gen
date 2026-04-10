@@ -8,5 +8,5 @@ from .generic_graph import BaseGraphManager
 from .generic_end import BaseNodeEndManager
 from .generic_agent import BaseAgentManager
 
-from .coaching import CoachingManager
+from ..coaching import CoachingManager
 from .counter import CounterManager

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
-
 from __future__ import annotations
 from typing import Dict, Optional, Tuple, Union
 from abc import ABC, abstractmethod
@@ -8,6 +7,7 @@ from dataclasses import dataclass
 from collections import defaultdict
 
 from magma_core.base.data_structures import Situation, CommanderAnswer, BadCommanderAnswer
+from .data_structure import StepStatusSummary
 
 @dataclass
 class StageStat:
@@ -110,6 +110,7 @@ class RunningNode(Node):
     planning_error : Optional[RunningNode] # Will point to the first ever planning error encountered. None otherwise
     stage_id : int
     coached_node : bool
+    step_summary: Optional[StepStatusSummary]
 
     def __init__(
             self,
@@ -123,6 +124,7 @@ class RunningNode(Node):
         self.stage_id = stage_id
         self.planning_error = None
         self.coached_node = False
+        self.step_summary = None
         
     def get_stage_id(self) -> int:
         return self.stage_id
@@ -150,6 +152,9 @@ class RunningNode(Node):
 
     def mark_as_special(self):
         self.coached_node = True
+
+    def set_step_summary(self, step_summary: StepStatusSummary):
+        self.step_summary = step_summary
 
     def mark_a_planning_error(self):
         if self.planning_error is None:

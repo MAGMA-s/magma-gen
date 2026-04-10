@@ -127,11 +127,21 @@ class SingleAgentManager(BaseAgentManager):
             )
             parent_situation_node.add_child(n)
 
-            if not n.is_bad(): #if tool call is correctly proceeded
+            if n.is_bad(): # bad answer format
                 if not is_additional[src_idx]:
-                    commander_nodes.append(n)
-                else:
-                    add_commander_nodes.append(n)
+                    queued = self.node_manager.try_enqueue_format_coaching(n)
+                    self.logger.info(
+                        "Queued %d format coaching request(s) for malformed node %d at stage %d",
+                        queued,
+                        n.get_id(),
+                        n.get_stage_id(),
+                    )
+                continue
+
+            if not is_additional[src_idx]: #if tool call is correctly proceeded
+                commander_nodes.append(n)
+            else:
+                add_commander_nodes.append(n)
 
         if not commander_nodes and not add_commander_nodes:
             self.logger.warning(
