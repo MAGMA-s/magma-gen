@@ -80,13 +80,20 @@ class BadCallCoaching(BaseCoach):
 
     def _build_interaction_history(self, request: CoachingRequest) -> str:
         lines: List[str] = []
+        target_node_id = request.target_node.get_id()
+        target_found = False
         for idx, step in enumerate(request.steps, start=1):
             lines.append(f"USER {idx}: {step.query}")
+            if step.node.get_id() == target_node_id:
+                target_found = True
+                break
             action = step.answer.get("action")
             if action not in ({}, None):
                 lines.append(f"ROBOT {idx} ACTION: {action}")
             else:
                 lines.append(f"ROBOT {idx} SAY: {step.answer.get('say', '')}")
+        if not target_found:
+            raise RuntimeError("Unable to build bad-call interaction history: target node is missing from request steps")
         return "\n".join(lines)
 
     def _on_bad_call_diagnostic(self, fut: Future) -> None:

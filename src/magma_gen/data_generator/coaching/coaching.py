@@ -182,9 +182,10 @@ class CoachingManager():
         )
         if len(requests) == 0:
             self.logger.info(
-                "No coaching request queued for node=%d stage=%d because no eligible request was produced",
+                "No coaching request queued for node=%d stage=%d because no eligible request was produced for %s",
                 terminal_node.get_id(),
                 terminal_node.get_stage_id(),
+                terminal_event.value
             )
             return 0
         return self._add_requests(requests)

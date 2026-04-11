@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 import json, logging
 from concurrent.futures import Future
 
@@ -11,12 +11,16 @@ from magma_core.protocol.payload.failure_coaching import (
     FailureFixPayload,
     FailureTextOnlyFixPayload,
 )
-from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
+from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
 from magma_gen.data_generator.data_graph import FixedAnswer
 from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent, TrajectoryStep
 from .coach_base import BaseCoach
+
+
+FailureTarget = Union[AgentNode, CommanderNode]
+
 
 class FailureCoaching(BaseCoach):
     """
@@ -28,7 +32,7 @@ class FailureCoaching(BaseCoach):
     """
 
     current_payload: Optional[Any]
-    fixed_node: Optional[AgentNode]
+    fixed_node: Optional[FailureTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
@@ -68,15 +72,19 @@ class FailureCoaching(BaseCoach):
             target_step = self._find_running_step(request, request.target_node.get_id())
             if target_step is None:
                 raise RuntimeError("Unable to recover target step for text-only coaching")
+            text_only_memory = target_step.memory
+            if isinstance(request.target_node, AgentNode):
+                text_only_memory = self._get_text_constraints_before_stage(
+                    request.stage_id,
+                    stages_description,
+                )
             payload = FailureTextOnlyFixPayload(
                 stage_description=stage_description,
                 model_answer=request.target_node.get_data(),
                 user_instruction=target_step.query,
-                memory=target_step.memory,
+                memory=text_only_memory,
                 id=0,
             )
-            if not isinstance(request.target_node, AgentNode):
-                raise RuntimeError("Text-only coaching currently supports only AgentNode targets")
             self.fixed_node = request.target_node
             self.shared_state.submit(payload, callback=self._on_failure_correction)
             return True

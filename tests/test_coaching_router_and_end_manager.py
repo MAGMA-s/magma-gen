@@ -328,7 +328,7 @@ def test_router_classifies_single_step_failure_as_bad_call() -> None:
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.BAD_CALL_FIX_WITH_RECOVERY
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
     assert requests[0].target_node is nodes[0]
 
 
@@ -543,6 +543,41 @@ def test_generic_end_forces_exceeded_on_consecutive_bad_calls() -> None:
     assert coaching_manager.events[0][1] == CoachingTerminalEvent.EXCEEDED
     assert nodes[-1].step_summary is not None
     assert nodes[-1].step_summary.stage_state == StageState.EXCEEDED
+
+
+def test_generic_end_skips_suboptimal_coaching_after_planner_error() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE),
+        ],
+    )
+    nodes[0].mark_a_planning_error()
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[-1], status_dict={"infos": "done", "previous_tool_call": {"name": "place"}})
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[True],
+        error_flags=[ToolErrorFlag.NONE],
+        stage_id=0,
+        error_descriptions=["planner error"],
+        mess="done",
+    )
+    status.stage_success = StageSuccess.FINISH
+    status.stage_state = StageState.ACCEPTABLE
+
+    manager.node_ended(nodes[-1].get_id(), status)
+
+    assert coaching_manager.events == []
+    assert nodes[-1].stage_end == 2
+    assert counter_manager.added_finished[0][0].optimal is True
 
 
 def test_generic_end_classifies_all_terminal_events() -> None:

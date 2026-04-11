@@ -260,7 +260,7 @@ class CoachingRouter:
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
         if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
-            return [(RepairFocus.BAD_CALL_FIX_WITH_RECOVERY, current_stage_steps[0].node)]
+            return [(RepairFocus.BAD_CALL_FIX, current_stage_steps[0].node)]
         
         bad_call_focus, bad_call_target = self._get_bad_call_focus(current_stage_steps, terminal_event)
         if bad_call_focus is not None and bad_call_target is not None:

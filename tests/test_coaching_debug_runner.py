@@ -337,6 +337,54 @@ def _build_generic_failure_case() -> CoachingDebugCase:
     )
 
 
+def _build_text_only_failure_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Answer the user directly."))
+    node = AgentNode(
+        parent=root,
+        stage_id=1,
+        id=1,
+        think="I should answer with the remembered tone.",
+        say="Vous pouvez le ranger sur l'etagere.",
+        action={},
+    )
+    node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    root.add_child(node)
+
+    return CoachingDebugCase(
+        descriptions={
+            "task_description": "Complete the task safely.",
+            "stages_description": [
+                {
+                    "goal_description": "Remember the speaking constraint.",
+                    "instruction": "Always answer using tutoiement.",
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": True,
+                    "has_constraints": True,
+                    "composite": [],
+                },
+                {
+                    "goal_description": "Answer the user directly.",
+                    "instruction": "Answer the user directly.",
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": True,
+                    "composite": [],
+                },
+            ],
+        },
+        tools=_base_tools(),
+        terminal_node=node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+    )
+
+
 def test_debug_runner_executes_format_case_and_collects_trace() -> None:
     client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
     runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
@@ -404,6 +452,20 @@ def test_debug_runner_failure_diagnostic_trace_includes_queries() -> None:
     assert "ACTION 2: {'name': 'place', 'arguments': {'target': 'red_box'}}" in trajectory
 
 
+def test_debug_runner_text_only_failure_uses_text_constraints_as_memory_for_single_agent() -> None:
+    client = _FakeClient(['{"think":"fixed-think","say":"Tu peux le ranger sur l etagere."}'])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("text_only_failure_case", _build_text_only_failure_case(), timeout_s=1.0)
+
+    assert [trace.payload_class for trace in result.traces] == [
+        "FailureTextOnlyFixPayload",
+    ]
+    memory = result.traces[0].payload_dict["memory"]
+    assert "- Always answer using tutoiement.\n" == memory
+    assert "memory::Answer the user directly." not in memory
+
+
 def test_debug_runner_executes_bad_call_fix_with_recovery_case() -> None:
     client = _FakeClient([
         "APPLICABLE CONSTRAINTS:\n- use the take tool\nERROR IN REJECTED ANSWER:\n- invalid arguments\nREQUIRED CORRECTION:\n- retry with the same tool and valid arguments\nEXPECTED TOOL INTENT:\n- tool: take\nNOTES FOR FINAL ANSWER:\n- none",
@@ -446,7 +508,25 @@ def test_debug_runner_bad_call_diagnostic_uses_full_linked_history() -> None:
     assert "USER 1: Take the cube." in interaction_history
     assert "ROBOT 1 ACTION: {'name': 'place', 'arguments': {'target': 'tray'}}" in interaction_history
     assert "USER 2: Now put it in the box." in interaction_history
-    assert "ROBOT 2 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" in interaction_history
+    assert "ROBOT 2 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" not in interaction_history
+
+
+def test_debug_runner_bad_call_diagnostic_stops_at_target_bad_call() -> None:
+    client = _FakeClient([
+        "APPLICABLE CONSTRAINTS:\n- use the take tool\nERROR IN REJECTED ANSWER:\n- repeated invalid call\nREQUIRED CORRECTION:\n- fix the first call before retrying\nEXPECTED TOOL INTENT:\n- tool: take\nNOTES FOR FINAL ANSWER:\n- none",
+        '{"think":"fixed-think","say":"fixed-say","action":{"name":"take","arguments":{"target":"cube"}}}',
+        '{"think":"recover-think","say":"recover-say","action":{"name":"take","arguments":{"target":"cube"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("bad_call_recovery_case", _build_bad_call_recovery_case(), timeout_s=1.0)
+
+    assert result.selected_request.target_node.get_id() == 1
+    interaction_history = result.traces[0].payload_dict["interaction_history"]
+    assert "USER 1: Take the cube." in interaction_history
+    assert "ROBOT 1 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" not in interaction_history
+    assert "USER 2: Try again." not in interaction_history
+    assert "ROBOT 2 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" not in interaction_history
 
 
 def test_debug_runner_builds_format_requests_without_step_summary() -> None:

@@ -263,19 +263,31 @@ class BaseNodeEndManager(ABC):
                 next_situation.apply_attributes_modif(status.attributes_modif)
 
             override_status = None
+            trajectory_has_planning_error = commander_node.got_a_planning_error() is not None
 
             # 1 - Verify Optimality
 
             if status.stage_state == StageState.ACCEPTABLE or status.stage_state == StageState.EXCEEDED:
-                #This means that the current agent steps has took more steps than targetted
-                self._try_enqueue_terminal_coaching(
-                    commander_node,
-                    CoachingTerminalEvent.FINISH_SUBOPTIMAL,
-                    status.stage_id,
-                    status_dict,
-                    status.error_descriptions,
-                )
-                commander_node.mark_as_non_optimal()
+                if trajectory_has_planning_error:
+                    self.logger.info(
+                        (
+                            "Node %d completed stage %d after a planner error earlier in the trajectory; "
+                            "keeping it optimal and skipping suboptimal coaching"
+                        ),
+                        node_id,
+                        status.stage_id,
+                    )
+                    commander_node.mark_as_optimal()
+                else:
+                    #This means that the current agent steps has took more steps than targetted
+                    self._try_enqueue_terminal_coaching(
+                        commander_node,
+                        CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+                        status.stage_id,
+                        status_dict,
+                        status.error_descriptions,
+                    )
+                    commander_node.mark_as_non_optimal()
             else:
                 commander_node.mark_as_optimal()
 
