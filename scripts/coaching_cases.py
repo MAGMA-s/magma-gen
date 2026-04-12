@@ -455,6 +455,43 @@ def no_action_after_bad_call() -> CoachingDebugCase:
     )
 
 
+def no_action_after_successful_take() -> CoachingDebugCase:
+    # Simple missing-action case:
+    # successful take -> answer({})
+    #
+    # This is useful to debug the dedicated NO_ACTION / missing-action path
+    # without any prior bad call in the trajectory.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
+
+    take_node, after_take = _append_step(
+        root,
+        node_id=1,
+        think="I should take the red cube now.",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The red cube is now in hand.",
+    )
+    if after_take is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    answer_node, _ = _append_step(
+        after_take,
+        node_id=2,
+        think="I have already done it.",
+        say="I have taken the cube.",
+        action={},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+    )
+
+
 CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "format_single_bad_action": format_single_bad_action,
     "failure_single_bad_call": failure_single_bad_call,
@@ -462,6 +499,7 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "failure_wrong_cube_in_right_box": failure_wrong_cube_in_right_box,
     "suboptimal_fetch_take_take_put": suboptimal_fetch_take_take_put,
     "no_action_after_bad_call": no_action_after_bad_call,
+    "no_action_after_successful_take": no_action_after_successful_take,
 }
 
 

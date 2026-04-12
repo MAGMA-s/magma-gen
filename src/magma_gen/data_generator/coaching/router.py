@@ -259,6 +259,9 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+        recovery_target = self._get_explicit_recover_target(current_stage_steps, terminal_event)
+        if recovery_target is not None:
+            return [(RepairFocus.EXPLICIT_RECOVER, recovery_target)]
         if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
             return [(RepairFocus.BAD_CALL_FIX, current_stage_steps[0].node)]
         
@@ -309,6 +312,20 @@ class CoachingRouter:
         
         return (error_step,recover_step)
 
+    def _get_explicit_recover_target(
+        self,
+        current_stage_steps: List[TrajectoryStep],
+        terminal_event: CoachingTerminalEvent,
+    ) -> Optional[RunningNode]:
+        if terminal_event != CoachingTerminalEvent.FAILURE:
+            return None
+
+        for step in current_stage_steps:
+            if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.PLANNER_ERROR:
+                return step.node
+
+        return None
+
     # def _get_unresolved_injection_target(
     #     self,
     #     current_stage_steps: List[TrajectoryStep],
@@ -336,8 +353,8 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
             return focus == RepairFocus.FORMAT_FIX
 
-        if focus == RepairFocus.MISSING_ACTION_FIX:
-            return False
+        if focus == RepairFocus.EXPLICIT_RECOVER:
+            return terminal_event == CoachingTerminalEvent.FAILURE
 
         if focus == RepairFocus.POST_INJECTION_RECOVERY:
             return False

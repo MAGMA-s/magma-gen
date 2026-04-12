@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import threading, logging
 
 from magma_core.protocol.payload import BasePayload
@@ -176,3 +176,35 @@ class BaseCoach():
             if step.node.get_id() == node_id:
                 return step
         return None
+
+    def _build_stage_interaction_history(
+        self,
+        request: CoachingRequest,
+        stop_at_node_id: int,
+    ) -> str:
+        """
+        Build the interaction history for the extracted trajectory slice up to
+        the selected node.
+
+        This follows the bad-call convention:
+        - include each query as `USER i: ...`
+        - include the corresponding robot answer only for steps *before* the
+          target node
+        - stop as soon as the target step is reached
+        """
+        lines: List[str] = []
+        for idx, step in enumerate(request.steps, start=1):
+            lines.append(f"USER {idx}: {step.query}")
+            if step.node.get_id() == stop_at_node_id:
+                return "\n".join(lines)
+
+            answer = step.answer if isinstance(step.answer, dict) else {}
+            action = answer.get("action")
+            if isinstance(action, dict) and action != {}:
+                lines.append(f"ROBOT {idx} ACTION: {action}")
+            else:
+                lines.append(f"ROBOT {idx} SAY: {answer.get('say', '')}")
+
+        raise RuntimeError(
+            "Unable to build stage interaction history: target node is missing from request steps"
+        )

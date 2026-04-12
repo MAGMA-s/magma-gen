@@ -10,6 +10,7 @@ from .coach_bad_call import BadCallCoaching
 from .coach_suboptimal import SuboptimalCoaching
 from .coach_failure import FailureCoaching
 from .coach_format import FormatCoaching
+from .coach_recovery import RecoveryCoaching
 from .coach_base import SharedCoachingState
 from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 from .router import CoachingRouter
@@ -29,6 +30,7 @@ class CoachingManager():
     bad_call_coach : BadCallCoaching
     suboptimal_coach : SuboptimalCoaching
     failure_coach : FailureCoaching
+    recovery_coach : RecoveryCoaching
     format_coach : FormatCoaching
     active : bool
 
@@ -37,6 +39,7 @@ class CoachingManager():
         self.bad_call_coach = BadCallCoaching(self.shared_state)
         self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
         self.failure_coach = FailureCoaching(self.shared_state)
+        self.recovery_coach = RecoveryCoaching(self.shared_state)
         self.format_coach = FormatCoaching(self.shared_state)
         self.router = CoachingRouter()
         self.reset()
@@ -64,6 +67,20 @@ class CoachingManager():
             RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
         }:
             return "bad_call"
+
+        if request.focus == RepairFocus.EXPLICIT_RECOVER:
+            if request.terminal_event != CoachingTerminalEvent.FAILURE:
+                raise RuntimeError(
+                    f"Unexpected event {request.terminal_event} for recovery focus {request.focus}"
+                )
+            return "recovery"
+
+        if request.focus == RepairFocus.MISSING_ACTION_FIX:
+            if request.terminal_event != CoachingTerminalEvent.NO_ACTION:
+                raise RuntimeError(
+                    f"Unexpected event {request.terminal_event} for missing-action focus {request.focus}"
+                )
+            return "failure"
 
         if request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
             if request.focus != RepairFocus.FORMAT_FIX:
@@ -120,6 +137,13 @@ class CoachingManager():
                 )
             elif coach_name == "failure":
                 self.failure_coach.build_payload(
+                    request,
+                    self._current_task_description["stages_description"][request.stage_id]["goal_description"],
+                    self._tools,
+                    self._current_task_description["stages_description"],
+                )
+            elif coach_name == "recovery":
+                self.recovery_coach.build_payload(
                     request,
                     self._current_task_description["stages_description"][request.stage_id]["goal_description"],
                     self._tools,

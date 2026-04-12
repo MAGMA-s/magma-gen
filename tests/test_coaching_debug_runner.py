@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
+import json
 import time
 
 import pytest
@@ -385,6 +386,124 @@ def _build_text_only_failure_case() -> CoachingDebugCase:
     )
 
 
+def _build_recovery_failure_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should take the cube.",
+        say="Taking it now.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    first_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.PLANNER_ERROR,
+            result=False,
+        )
+    )
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation(json.dumps({
+            "error": "take fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        })),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="I will try something else.",
+        say="Trying a different move.",
+        action={"name": "place", "arguments": {"target": "tray"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The full trajectory still failed.",
+            "previous_tool_call": {"name": "place", "arguments": {"target": "tray"}},
+        },
+        error_descriptions=["The motion planner failed to compute a path."],
+    )
+
+
+def _build_missing_action_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should wait.",
+        say="I am checking first.",
+        action={},
+    )
+    node.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    root.add_child(node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+    )
+
+
+def _build_linked_missing_action_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should take it first.",
+        say="I am taking the cube.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    first_node.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation("Now put it in the box."),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="I have already done enough.",
+        say="I have taken the cube.",
+        action={},
+    )
+    second_node.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+    )
+
+
 def test_debug_runner_executes_format_case_and_collects_trace() -> None:
     client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
     runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
@@ -464,6 +583,68 @@ def test_debug_runner_text_only_failure_uses_text_constraints_as_memory_for_sing
     memory = result.traces[0].payload_dict["memory"]
     assert "- Always answer using tutoiement.\n" == memory
     assert "memory::Answer the user directly." not in memory
+
+
+def test_debug_runner_executes_explicit_recovery_case() -> None:
+    client = _FakeClient([
+        "APPLICABLE CONSTRAINTS:\n- keep the same goal\nRUNTIME LIMITATION:\n- planner failed\nWHAT REMAINS VALID:\n- the take tool is still appropriate\nREQUIRED CORRECTION:\n- retry by issuing a corrected recovery answer\nEXPECTED TOOL INTENT:\n- tool: take\nNOTES FOR FINAL ANSWER:\n- stay concise",
+        '{"think":"fixed-think","say":"I am trying to take the cube again.","action":{"name":"take","arguments":{"target":"cube"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("recovery_failure_case", _build_recovery_failure_case(), timeout_s=1.0)
+
+    assert result.selected_request.focus.value == "explicit_recover"
+    assert result.selected_request.target_node.get_id() == 1
+    assert [trace.payload_class for trace in result.traces] == [
+        "DiagnosticRecoveryPayload",
+        "FixRecoveryActionPayload",
+    ]
+    assert result.traces[0].payload_dict["tool_call"]["name"] == "take"
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "fixed-think",
+        "say": "I am trying to take the cube again.",
+        "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
+
+
+def test_debug_runner_executes_missing_action_case() -> None:
+    client = _FakeClient([
+        "APPLICABLE CONSTRAINTS:\n- an action is required\nMISSING ACTION ANALYSIS:\n- the answer should not stop here\nEXPECTED TOOL INTENT:\n- tool: take\nNOTES FOR FINAL ANSWER:\n- keep it direct",
+        '{"think":"fixed-think","say":"I am taking the cube now.","action":{"name":"take","arguments":{"target":"cube"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("missing_action_case", _build_missing_action_case(), timeout_s=1.0)
+
+    assert result.selected_request.focus.value == "missing_action_fix"
+    assert [trace.payload_class for trace in result.traces] == [
+        "MissingActionDiagnosticPayload",
+        "MissingActionFixPayload",
+    ]
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "fixed-think",
+        "say": "I am taking the cube now.",
+        "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
+
+
+def test_debug_runner_missing_action_diagnostic_uses_stage_history_and_description() -> None:
+    client = _FakeClient([
+        "APPLICABLE CONSTRAINTS:\n- the object is already in hand\nMISSING ACTION ANALYSIS:\n- placing is still required\nEXPECTED TOOL INTENT:\n- tool: place\nNOTES FOR FINAL ANSWER:\n- continue the task",
+        '{"think":"fixed-think","say":"I am placing the cube in the box.","action":{"name":"place","arguments":{"target":"box"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("linked_missing_action_case", _build_linked_missing_action_case(), timeout_s=1.0)
+
+    payload_dict = result.traces[0].payload_dict
+    assert payload_dict["description"] == "Take the cube without invalid tool calls."
+    interaction_history = payload_dict["interaction_history"]
+    assert "USER 1: Take the cube." in interaction_history
+    assert "ROBOT 1 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" in interaction_history
+    assert "USER 2: Now put it in the box." in interaction_history
+    assert "ROBOT 2 SAY: I have taken the cube." not in interaction_history
 
 
 def test_debug_runner_executes_bad_call_fix_with_recovery_case() -> None:
