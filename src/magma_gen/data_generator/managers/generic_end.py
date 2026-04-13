@@ -147,6 +147,12 @@ class BaseNodeEndManager(ABC):
             return False
         return step_summary.get_single_error_flag() == ToolErrorFlag.BAD_CALL
 
+    def _has_single_planner_error_summary(self, commander_node: Any) -> bool:
+        step_summary = getattr(commander_node, "step_summary", None)
+        if step_summary is None or not step_summary.is_single_tool():
+            return False
+        return step_summary.get_single_error_flag() == ToolErrorFlag.PLANNER_ERROR
+
     def _prune_consecutive_bad_calls(
         self,
         commander_node: Any,
@@ -173,6 +179,41 @@ class BaseNodeEndManager(ABC):
             (
                 "Force exceeded pruning on node %d stage %d because it repeats a consecutive "
                 "single-tool bad_call after parent node %d"
+            ),
+            commander_node.get_id(),
+            commander_node.get_stage_id(),
+            parent_running_node.get_id(),
+        )
+        status.stage_success = StageSuccess.ONGOING
+        status.stage_state = StageState.EXCEEDED
+
+    def _prune_consecutive_planner_errors(
+        self,
+        commander_node: Any,
+        status: ToolStatus,
+    ) -> None:
+        """
+        Force the exceed of a trajectory in case of two consecutive planner
+        errors so the recovery router can handle them through the same terminal
+        event path as other pruned trajectories.
+        """
+        if not status.has_single_error_flag(ToolErrorFlag.PLANNER_ERROR):
+            return
+
+        parent_running_node = commander_node.get_last_commander_parent()
+        if parent_running_node is None:
+            return
+
+        if parent_running_node.get_stage_id() != commander_node.get_stage_id():
+            return
+
+        if not self._has_single_planner_error_summary(parent_running_node):
+            return
+
+        self.logger.info(
+            (
+                "Force exceeded pruning on node %d stage %d because it repeats a consecutive "
+                "single-tool planner_error after parent node %d"
             ),
             commander_node.get_id(),
             commander_node.get_stage_id(),
@@ -239,6 +280,7 @@ class BaseNodeEndManager(ABC):
 
         commander_node = self.graph_manager.node_ended(node_id)
         self._prune_consecutive_bad_calls(commander_node, status)
+        self._prune_consecutive_planner_errors(commander_node, status)
 
         status_dict: Optional[Dict]
         if status.mess is None:
@@ -263,19 +305,31 @@ class BaseNodeEndManager(ABC):
                 next_situation.apply_attributes_modif(status.attributes_modif)
 
             override_status = None
+            trajectory_has_planning_error = commander_node.got_a_planning_error() is not None
 
             # 1 - Verify Optimality
 
             if status.stage_state == StageState.ACCEPTABLE or status.stage_state == StageState.EXCEEDED:
-                #This means that the current agent steps has took more steps than targetted
-                self._try_enqueue_terminal_coaching(
-                    commander_node,
-                    CoachingTerminalEvent.FINISH_SUBOPTIMAL,
-                    status.stage_id,
-                    status_dict,
-                    status.error_descriptions,
-                )
-                commander_node.mark_as_non_optimal()
+                if trajectory_has_planning_error:
+                    self.logger.info(
+                        (
+                            "Node %d completed stage %d after a planner error earlier in the trajectory; "
+                            "keeping it optimal and skipping suboptimal coaching"
+                        ),
+                        node_id,
+                        status.stage_id,
+                    )
+                    commander_node.mark_as_optimal()
+                else:
+                    #This means that the current agent steps has took more steps than targetted
+                    self._try_enqueue_terminal_coaching(
+                        commander_node,
+                        CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+                        status.stage_id,
+                        status_dict,
+                        status.error_descriptions,
+                    )
+                    commander_node.mark_as_non_optimal()
             else:
                 commander_node.mark_as_optimal()
 

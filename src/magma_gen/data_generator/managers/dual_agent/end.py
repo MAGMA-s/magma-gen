@@ -58,6 +58,7 @@ class DualNodeEndManager(BaseNodeEndManager):
         """
         Create node from the coaching answers and add them to the graph.
         """
+        raise NotImplementedError()
         for answer in coaching_answers:
             stage_id = answer.fixed_node.get_stage_id()
             self.logger.info(

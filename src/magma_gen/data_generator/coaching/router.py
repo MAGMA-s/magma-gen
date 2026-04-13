@@ -259,8 +259,11 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+        planner_focus, planner_target = self._get_planner_error_focus(current_stage_steps, terminal_event)
+        if planner_focus is not None and planner_target is not None:
+            return [(planner_focus, planner_target)]
         if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
-            return [(RepairFocus.BAD_CALL_FIX_WITH_RECOVERY, current_stage_steps[0].node)]
+            return [(RepairFocus.BAD_CALL_FIX, current_stage_steps[0].node)]
         
         bad_call_focus, bad_call_target = self._get_bad_call_focus(current_stage_steps, terminal_event)
         if bad_call_focus is not None and bad_call_target is not None:
@@ -309,6 +312,37 @@ class CoachingRouter:
         
         return (error_step,recover_step)
 
+    def _get_planner_error_focus(
+        self,
+        current_stage_steps: List[TrajectoryStep],
+        terminal_event: CoachingTerminalEvent,
+    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
+        if terminal_event not in {
+            CoachingTerminalEvent.FAILURE,
+            CoachingTerminalEvent.NO_ACTION,
+            CoachingTerminalEvent.EXCEEDED,
+        }:
+            return None, None
+
+        first_planner_error: Optional[RunningNode] = None
+        previous_was_planner_error = False
+
+        for step in current_stage_steps:
+            if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.PLANNER_ERROR:
+                if first_planner_error is None:
+                    first_planner_error = step.node
+                elif previous_was_planner_error:
+                    return RepairFocus.INFORM_PLANNER_ERROR, step.node
+                previous_was_planner_error = True
+                continue
+
+            previous_was_planner_error = False
+
+        if first_planner_error is not None:
+            return RepairFocus.RECOVER_PLANNER_ERROR, first_planner_error
+
+        return None, None
+
     # def _get_unresolved_injection_target(
     #     self,
     #     current_stage_steps: List[TrajectoryStep],
@@ -336,8 +370,16 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
             return focus == RepairFocus.FORMAT_FIX
 
-        if focus == RepairFocus.MISSING_ACTION_FIX:
-            return False
+        if focus in {
+            RepairFocus.EXPLICIT_RECOVER,
+            RepairFocus.RECOVER_PLANNER_ERROR,
+            RepairFocus.INFORM_PLANNER_ERROR,
+        }:
+            return terminal_event in {
+                CoachingTerminalEvent.FAILURE,
+                CoachingTerminalEvent.NO_ACTION,
+                CoachingTerminalEvent.EXCEEDED,
+            }
 
         if focus == RepairFocus.POST_INJECTION_RECOVERY:
             return False

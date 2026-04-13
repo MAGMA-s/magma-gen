@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 import json, logging
 from concurrent.futures import Future
 
@@ -10,13 +10,19 @@ from magma_core.protocol.payload.failure_coaching import (
     FailureDiagnosticPayload,
     FailureFixPayload,
     FailureTextOnlyFixPayload,
+    MissingActionDiagnosticPayload,
+    MissingActionFixPayload,
 )
-from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
+from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent, TrajectoryStep
 from .coach_base import BaseCoach
+
+
+FailureTarget = Union[AgentNode, CommanderNode]
+
 
 class FailureCoaching(BaseCoach):
     """
@@ -28,7 +34,7 @@ class FailureCoaching(BaseCoach):
     """
 
     current_payload: Optional[Any]
-    fixed_node: Optional[AgentNode]
+    fixed_node: Optional[FailureTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
@@ -43,13 +49,15 @@ class FailureCoaching(BaseCoach):
         tools: List,
         stages_description: List,
     ) -> bool:
-        del tools
-
-        if request.terminal_event != CoachingTerminalEvent.FAILURE:
+        if request.terminal_event not in {
+            CoachingTerminalEvent.FAILURE,
+            CoachingTerminalEvent.NO_ACTION,
+        }:
             raise RuntimeError(f"Unexpected request family {request.terminal_event} for failure coach")
         if request.focus not in {
             RepairFocus.TEXT_ONLY_REWRITE,
             RepairFocus.GENERIC_DIVERGENCE,
+            RepairFocus.MISSING_ACTION_FIX,
         }:
             raise RuntimeError(f"Unexpected focus {request.focus} for failure coach")
 
@@ -68,17 +76,42 @@ class FailureCoaching(BaseCoach):
             target_step = self._find_running_step(request, request.target_node.get_id())
             if target_step is None:
                 raise RuntimeError("Unable to recover target step for text-only coaching")
+            text_only_memory = target_step.memory
+            if isinstance(request.target_node, AgentNode):
+                text_only_memory = self._get_text_constraints_before_stage(
+                    request.stage_id,
+                    stages_description,
+                )
             payload = FailureTextOnlyFixPayload(
                 stage_description=stage_description,
                 model_answer=request.target_node.get_data(),
                 user_instruction=target_step.query,
-                memory=target_step.memory,
+                memory=text_only_memory,
                 id=0,
             )
-            if not isinstance(request.target_node, AgentNode):
-                raise RuntimeError("Text-only coaching currently supports only AgentNode targets")
             self.fixed_node = request.target_node
             self.shared_state.submit(payload, callback=self._on_failure_correction)
+            return True
+
+        if request.focus == RepairFocus.MISSING_ACTION_FIX:
+            target_step = self._find_running_step(request, request.target_node.get_id())
+            if target_step is None:
+                raise RuntimeError("Unable to recover target step for missing-action coaching")
+            payload = MissingActionDiagnosticPayload(
+                stage_description=stage_description,
+                interaction_history=self._build_stage_interaction_history(
+                    request,
+                    request.target_node.get_id(),
+                ),
+                memory=target_step.memory,
+                tools=tools,
+                model_answer=request.target_node.get_data(),
+                id=0,
+            )
+            if self.current_payload is not None:
+                raise RuntimeError("Trying to set a new payload while precedent is still active")
+            self.current_payload = payload
+            self.shared_state.submit(payload, callback=self._on_missing_action_diagnostic)
             return True
 
         if not isinstance(request.target_node, AgentNode):
@@ -158,6 +191,21 @@ class FailureCoaching(BaseCoach):
             id=0,
         )
         self.shared_state.submit(payload, callback=self._on_failure_correction)
+
+    def _on_missing_action_diagnostic(self, fut: Future):
+        _, list_messages = fut.result()
+        if self.current_payload is None:
+            raise RuntimeError("Getting a missing-action diagnostic but current payload is None")
+
+        request = self.shared_state.get_sended_view()
+        self.fixed_node = request.target_node #type: ignore
+        payload = MissingActionFixPayload(
+            old_messages=list_messages,
+            tools=self.current_payload.tools,  # type: ignore[attr-defined]
+            attributes=request.target_node.get_situation().attributes,
+            id=0,
+        )
+        self.shared_state.submit(payload, callback=self._on_failure_correction)
         
     
     def _on_failure_correction(self, fut : Future):
@@ -176,6 +224,13 @@ class FailureCoaching(BaseCoach):
             
             if isinstance(action,List):
                 action = action[0]
+
+            if (
+                request.focus == RepairFocus.MISSING_ACTION_FIX
+                and isinstance(action, dict)
+                and action == {}
+            ):
+                raise RuntimeError("Missing-action coaching returned an empty action")
             
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
@@ -196,9 +251,10 @@ class FailureCoaching(BaseCoach):
             ):
                 to_remove.append(waiting)
 
+        fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
         self.logger.info(
             "Completed failure coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
-            self.fixed_node.get_id() if self.fixed_node is not None else request.target_node.get_id(),
+            fixed_node.get_id(),
             request.stage_id,
             request.focus.value,
             len(to_remove) + 1,
@@ -206,16 +262,18 @@ class FailureCoaching(BaseCoach):
             len(waitings),
         )
         self.current_payload = None
-        fixed_node = self.fixed_node if self.fixed_node is not None else request.target_node
         self.fixed_node = None
         self.shared_state.add_fixed_answer(FixedAnswer(
                 fixed_node=fixed_node,
-                proposed_answer={
-                    "think":think,
-                    "say" : say,
-                    "action" : action
-                },
-                traj_solved=len(to_remove)+1 # +1 because we also remove the one we just did.
+                traj_solved=len(to_remove)+1, # +1 because we also remove the one we just did.
+                main=NodeInjection(
+                    answer={
+                        "think": think,
+                        "say": say,
+                        "action": action,
+                    },
+                    anchor=ReinjectionAnchor.FIXED_NODE,
+                ),
             ),
             to_remove
         )

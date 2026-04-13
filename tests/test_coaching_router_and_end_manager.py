@@ -1,13 +1,24 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
+"""
+Coverage map for this file:
+
+- Router classification: which coaching focus is selected for a terminal node.
+- Router targeting: which node becomes the fixed-node candidate.
+- Generic end-manager integration: how terminal statuses become coaching
+  requests and accounting events.
+
+This file is the source of truth for focus selection. Coach payload contents
+and graph reinjection topology are covered in
+``test_coaching_debug_runner.py`` and ``test_format_coaching.py``.
+"""
+
 import importlib.util
 import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from magma_core.base.data_structures import (
     Situation,
@@ -224,6 +235,8 @@ def _build_cross_stage_chain() -> tuple[AgentNode, AgentNode]:
     return first, second
 
 
+# Router classification and target-node selection.
+
 def test_router_skips_multi_tool_trajectory() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}],
@@ -260,7 +273,7 @@ def test_router_targets_immediate_bad_call_before_no_action() -> None:
     assert request.target_node is nodes[0]
 
 
-def test_router_skips_missing_action_without_prior_bad_call() -> None:
+def test_router_returns_missing_action_fix_without_prior_bad_call() -> None:
     _, nodes = _build_agent_chain(
         actions=[{}],
         summaries=[_make_summary(ToolErrorFlag.NONE, result=True)],
@@ -269,7 +282,26 @@ def test_router_skips_missing_action_without_prior_bad_call() -> None:
 
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)
 
-    assert requests == []
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.MISSING_ACTION_FIX
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_prioritizes_explicit_recover_over_missing_action() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE, result=True),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
 
 
 def test_router_returns_single_bad_call_fix_with_recovery_request_for_failure() -> None:
@@ -312,6 +344,48 @@ def test_router_returns_bad_call_fix_with_recovery_request_for_exceeded() -> Non
     assert [request.target_node for request in requests] == [nodes[0]]
 
 
+def test_router_prioritizes_explicit_recover_over_other_failure_focuses() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.BAD_CALL,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_prioritizes_explicit_recover_over_exceeded() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.NONE,
+                result=True,
+                stage_state=StageState.EXCEEDED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
 def test_router_classifies_single_step_failure_as_bad_call() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}],
@@ -328,8 +402,70 @@ def test_router_classifies_single_step_failure_as_bad_call() -> None:
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.BAD_CALL_FIX_WITH_RECOVERY
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
     assert requests[0].target_node is nodes[0]
+
+
+def test_router_classifies_single_step_planner_failure_as_explicit_recover() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[
+            _make_summary(
+                ToolErrorFlag.PLANNER_ERROR,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            )
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_classifies_two_consecutive_planner_failures_as_inform_planner_error() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.PLANNER_ERROR,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.INFORM_PLANNER_ERROR
+    assert requests[0].target_node is nodes[1]
+
+
+def test_router_classifies_two_consecutive_planner_errors_as_inform_planner_error_for_exceeded() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.PLANNER_ERROR,
+                result=False,
+                stage_state=StageState.EXCEEDED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.INFORM_PLANNER_ERROR
+    assert requests[0].target_node is nodes[1]
 
 
 def test_router_prioritizes_bad_call_over_suboptimal() -> None:
@@ -354,7 +490,7 @@ def test_router_prioritizes_bad_call_over_suboptimal() -> None:
     assert requests[0].target_node is nodes[0]
 
 
-def test_router_skips_exceeded_without_bad_call() -> None:
+def test_router_prioritizes_explicit_recover_for_exceeded_with_planner_error() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}],
         summaries=[
@@ -370,7 +506,9 @@ def test_router_skips_exceeded_without_bad_call() -> None:
 
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
 
-    assert requests == []
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[-1]
 
 
 def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
@@ -425,7 +563,10 @@ def test_router_extracts_linked_previous_stage_steps_even_with_non_empty_instruc
     assert [step.in_current_stage for step in requests[0].steps] == [False, True]
 
 
-def test_coaching_manager_skips_missing_action_request() -> None:
+# CoachingManager forwarding: enqueueing should preserve the number of produced
+# requests once the router made its decision.
+
+def test_coaching_manager_enqueues_missing_action_request() -> None:
     _, nodes = _build_agent_chain(
         actions=[{}],
         summaries=[_make_summary(ToolErrorFlag.NONE, result=True)],
@@ -447,9 +588,13 @@ def test_coaching_manager_skips_missing_action_request() -> None:
         },
         [{"name": "take"}],
     )
+    manager.thread_running = True
 
-    assert manager.enqueue_terminal_node(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None) == 0
+    assert manager.enqueue_terminal_node(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None) == 1
 
+
+# Generic end-manager behavior: attach step summaries, classify terminal events
+# and update coaching counters.
 
 def test_generic_end_attaches_step_summary_and_classifies_failure() -> None:
     _, nodes = _build_agent_chain(
@@ -543,6 +688,75 @@ def test_generic_end_forces_exceeded_on_consecutive_bad_calls() -> None:
     assert coaching_manager.events[0][1] == CoachingTerminalEvent.EXCEEDED
     assert nodes[-1].step_summary is not None
     assert nodes[-1].step_summary.stage_state == StageState.EXCEEDED
+
+
+def test_generic_end_forces_exceeded_on_consecutive_planner_errors() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE),
+        ],
+    )
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[-1])
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[False],
+        error_flags=[ToolErrorFlag.PLANNER_ERROR],
+        stage_id=0,
+        error_descriptions=["planner error"],
+        mess="boom",
+    )
+    status.stage_success = StageSuccess.FAILED
+    status.stage_state = StageState.OPTIMAL
+
+    manager.node_ended(nodes[-1].get_id(), status)
+
+    assert coaching_manager.events[0][1] == CoachingTerminalEvent.EXCEEDED
+    assert nodes[-1].step_summary is not None
+    assert nodes[-1].step_summary.stage_state == StageState.EXCEEDED
+
+
+def test_generic_end_skips_suboptimal_coaching_after_planner_error() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE),
+        ],
+    )
+    nodes[0].mark_a_planning_error()
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[-1], status_dict={"infos": "done", "previous_tool_call": {"name": "place"}})
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[True],
+        error_flags=[ToolErrorFlag.NONE],
+        stage_id=0,
+        error_descriptions=["planner error"],
+        mess="done",
+    )
+    status.stage_success = StageSuccess.FINISH
+    status.stage_state = StageState.ACCEPTABLE
+
+    manager.node_ended(nodes[-1].get_id(), status)
+
+    assert coaching_manager.events == []
+    assert nodes[-1].stage_end == 2
+    assert counter_manager.added_finished[0][0].optimal is True
 
 
 def test_generic_end_classifies_all_terminal_events() -> None:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Optional
+from typing import List, Optional, Union
 from concurrent.futures import Future
 from .coach_base import SharedCoachingState
 from magma_core.utils.text_utils import extract_json_from_answer
@@ -13,7 +13,7 @@ from magma_core.protocol.payload.sub_optimal_coaching import (
 )
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 
 from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 
@@ -25,6 +25,7 @@ class SuboptimalCoaching(BaseCoach):
         super().__init__(shared_state)
         self.logger = logging.getLogger("COACHING.SUBOPTIMAL")
         self.current_request_node_id: Optional[int] = None
+        self.fixed_node: Optional[Union[AgentNode, CommanderNode, MemorizerNode]] = None
 
     def build_payload(self, request : CoachingRequest, task_description : str) -> bool:
         if request.terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
@@ -106,7 +107,8 @@ class SuboptimalCoaching(BaseCoach):
                 situation_mem = node.get_situation().memory_to_memorizer_format()
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
-            self.shared_state.add_fixed_answer(FixedAnswer(request.target_node,None,traj_solved=1))
+            self.fixed_node = None
+            self.shared_state.add_fixed_answer(FixedAnswer(request.target_node, traj_solved=1))
             return
 
         payload = SubOptimalFixPayload(
@@ -146,18 +148,23 @@ class SuboptimalCoaching(BaseCoach):
             ):
                 to_remove.append(w)
 
+        fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
         self.logger.info(
             "Completed suboptimal coaching for fixed_node=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
-            self.fixed_node.get_id(),
+            fixed_node.get_id(),
             len(to_remove) + 1,
             len(to_remove),
             len(waitings),
         )
+        self.fixed_node = None
 
         self.shared_state.add_fixed_answer(FixedAnswer(
-                fixed_node=self.fixed_node,
-                proposed_answer=new_answer,
-                traj_solved=len(to_remove)+1 # +1 because we also remove the one we just did.
+                fixed_node=fixed_node,
+                traj_solved=len(to_remove)+1, # +1 because we also remove the one we just did.
+                main=NodeInjection(
+                    answer=new_answer,
+                    anchor=ReinjectionAnchor.FIXED_NODE,
+                ),
             ),
             to_remove
         )

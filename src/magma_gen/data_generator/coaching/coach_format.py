@@ -7,7 +7,7 @@ import logging
 from concurrent.futures import Future
 
 from magma_core.protocol.payload.format_coaching import FormatFixPayload
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 
@@ -90,7 +90,6 @@ class FormatCoaching(BaseCoach):
             self.shared_state.add_fixed_answer(
                 FixedAnswer(
                     fixed_node=request.target_node,
-                    proposed_answer=None,
                     traj_solved=1,
                 )
             )
@@ -118,8 +117,11 @@ class FormatCoaching(BaseCoach):
         self.shared_state.add_fixed_answer(
             FixedAnswer(
                 fixed_node=request.target_node,
-                proposed_answer=parsed_answer,
                 traj_solved=len(to_remove) + 1,
+                main=NodeInjection(
+                    answer=parsed_answer,
+                    anchor=ReinjectionAnchor.FIXED_NODE,
+                ),
             ),
             to_remove,
         )

@@ -2,4 +2,4 @@
 # Copyright (c) 2026, Loan Bernat
 
 from .node import Node, NodeResult, StageStat
-from .data_structure import FixedAnswer, StepStatusSummary
+from .data_structure import FixedAnswer, NodeInjection, ReinjectionAnchor, StepStatusSummary

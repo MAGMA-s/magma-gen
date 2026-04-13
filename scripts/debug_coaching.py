@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from magma_core.configs import MAGMAConfig
 from magma_gen.data_generator.coaching.debug import CoachingDebugRunner, TracingLMWorker
+from magma_gen.data_generator.data_graph import ReinjectionAnchor
 
 from coaching_cases import build_case, list_case_names
 
@@ -69,10 +70,161 @@ def _format_json(value: Any) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, default=str)
 
 
+def _format_json_inline(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ": "))
+
+
 def _format_value(value: Any) -> str:
     if isinstance(value, str):
         return value
     return _format_json(value)
+
+
+def _truncate(value: str, max_len: int = 96) -> str:
+    if len(value) <= max_len:
+        return value
+    return value[: max_len - 3] + "..."
+
+
+def _format_action_inline(action: Any) -> str:
+    if isinstance(action, dict):
+        name = action.get("name")
+        arguments = action.get("arguments", {})
+        if isinstance(name, str):
+            if arguments in ({}, None):
+                return name
+            return f"{name}({_format_json_inline(arguments)})"
+    return _format_json_inline(action)
+
+
+def _summarize_answer(answer: Any) -> str:
+    if not isinstance(answer, dict):
+        return _truncate(_format_value(answer))
+
+    parts = []
+    if "action" in answer:
+        parts.append(f"action={_format_action_inline(answer['action'])}")
+    say = answer.get("say")
+    if isinstance(say, str) and say != "":
+        parts.append(f"say={_truncate(say)!r}")
+    think = answer.get("think")
+    if isinstance(think, str) and think != "":
+        parts.append(f"think={_truncate(think, 72)!r}")
+    if len(parts) == 0:
+        return _truncate(_format_json_inline(answer))
+    return " | ".join(parts)
+
+
+def _find_step_index(request, node_id: int) -> Optional[int]:
+    for idx, step in enumerate(request.steps):
+        if step.node.get_id() == node_id:
+            return idx
+    return None
+
+
+def _describe_fixed_node_position(result, answer) -> str:
+    fixed_idx = _find_step_index(result.selected_request, answer.fixed_node.get_id())
+    terminal_idx = _find_step_index(result.selected_request, result.selected_request.terminal_node.get_id())
+    if fixed_idx is None:
+        return "fixed node is not present in the selected request trajectory"
+    if terminal_idx is None:
+        return f"fixed node is at step[{fixed_idx}]"
+    if fixed_idx == terminal_idx:
+        return f"fixed node is the terminal step: step[{fixed_idx}]"
+    if fixed_idx < terminal_idx:
+        return (
+            f"fixed node is at step[{fixed_idx}], "
+            f"{terminal_idx - fixed_idx} step(s) before the terminal step"
+        )
+    return (
+        f"fixed node is at step[{fixed_idx}], "
+        f"{fixed_idx - terminal_idx} step(s) after the terminal step"
+    )
+
+
+def _format_trajectory_step(
+    step_idx: int,
+    step,
+    *,
+    request_target_id: int,
+    terminal_node_id: int,
+    fixed_node_id: int,
+) -> str:
+    node_id = step.node.get_id()
+    markers = []
+    if node_id == request_target_id:
+        markers.append("request_target")
+    if node_id == terminal_node_id:
+        markers.append("terminal")
+    if node_id == fixed_node_id:
+        markers.append("fixed_answer_node")
+    marker_text = f" [{' | '.join(markers)}]" if len(markers) > 0 else ""
+    prefix = ">>" if node_id == fixed_node_id else "  "
+    return (
+        f"{prefix} step[{step_idx}] "
+        f"node={node_id} stage={step.node.get_stage_id()} "
+        f"{_summarize_answer(step.answer)}{marker_text}"
+    )
+
+
+def _describe_injection_effect(injection, fixed_node_id: int) -> str:
+    if injection.anchor == ReinjectionAnchor.FIXED_NODE:
+        return f"replace node #{fixed_node_id} at the same level (same parent situation)"
+    if injection.anchor == ReinjectionAnchor.RECOVERY_NODE:
+        return f"add a recovery child under the original node #{fixed_node_id}"
+    if injection.anchor == ReinjectionAnchor.RECOVERY_FIXED_NODE:
+        return "add a recovery child under the corrected main node"
+    return f"unknown anchor {injection.anchor}"
+
+
+def _print_fixed_answer_debug(result, answer) -> None:
+    selected_request = result.selected_request
+    request_target_id = selected_request.target_node.get_id()
+    terminal_node_id = selected_request.terminal_node.get_id()
+    fixed_node_id = answer.fixed_node.get_id()
+
+    print(
+        "  Alignment: "
+        f"request_target={request_target_id} "
+        f"fixed_answer_node={fixed_node_id} "
+        f"match={'yes' if request_target_id == fixed_node_id else 'no'}"
+    )
+    print(f"  Position: {_describe_fixed_node_position(result, answer)}")
+    print("  Selected trajectory:")
+    for step_idx, step in enumerate(selected_request.steps):
+        print(
+            "    "
+            + _format_trajectory_step(
+                step_idx,
+                step,
+                request_target_id=request_target_id,
+                terminal_node_id=terminal_node_id,
+                fixed_node_id=fixed_node_id,
+            )
+        )
+
+    print("  Planned reinjection:")
+    injections = []
+    if answer.main is not None:
+        injections.append(("main", answer.main))
+    for idx, injection in enumerate(answer.extras, start=1):
+        injections.append((f"extra[{idx}]", injection))
+
+    if len(injections) == 0:
+        print("    - no reinjected node was produced")
+        return
+
+    for label, injection in injections:
+        print(
+            f"    - {label}: anchor={injection.anchor.value} "
+            f"send_to_execution={'yes' if injection.send_to_execution else 'no'}"
+        )
+        print(f"      effect: {_describe_injection_effect(injection, fixed_node_id)}")
+        print(f"      answer: {_summarize_answer(injection.answer)}")
+        if injection.status_dict is not None:
+            print("      status_dict:")
+            for line in _format_json(injection.status_dict).splitlines():
+                print(f"        {line}")
 
 
 def _print_available_cases() -> None:
@@ -122,10 +274,10 @@ def _print_result(result) -> None:
     print(f"Fixed answers: {len(result.fixed_answers)}")
     for idx, answer in enumerate(result.fixed_answers, start=1):
         print(
-            f"[{idx}] target_node={answer.fixed_node.get_id()} "
+            f"[{idx}] fixed_node={answer.fixed_node.get_id()} "
             f"traj_solved={answer.traj_solved}"
         )
-        print(_format_json(answer.proposed_answer))
+        _print_fixed_answer_debug(result, answer)
 
 
 def main() -> int:
