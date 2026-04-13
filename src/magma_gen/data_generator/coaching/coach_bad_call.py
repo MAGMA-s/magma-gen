@@ -88,6 +88,7 @@ class BadCallCoaching(BaseCoach):
 
         request = self.shared_state.get_sended_view()
         fix_payload = BadCallFixPayload(
+            query=self.current_payload.interaction_history,
             old_messages=list_messages,
             attributes=self.current_payload.attributes,
             tools=self.current_payload.tools,
