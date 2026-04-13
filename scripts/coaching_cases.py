@@ -399,10 +399,6 @@ def suboptimal_fetch_take_take_put() -> CoachingDebugCase:
 def no_action_after_bad_call() -> CoachingDebugCase:
     # Failure-ish conversational case:
     # fetch -> bad take -> answer({})
-    #
-    # This is useful to debug that a BAD_CALL still has priority even if the
-    # terminal node is a no-action answer. With the current routing logic, this
-    # case produces one BAD_CALL_FIX request on the bad `grab_item_by_id`.
     root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
 
     fetch_node, after_fetch = _append_step(

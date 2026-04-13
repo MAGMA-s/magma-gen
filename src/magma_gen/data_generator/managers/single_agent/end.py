@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List
+from typing import List, Optional
 from queue import Queue
 
-from ...data_graph import FixedAnswer
+from ...data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from ...data_graph.single_agent_node import AgentNode 
 from ...data_graph.single_agent_node import CompleteSituationNode
 from magma_core.base.data_structures import StatusReturn
@@ -38,125 +38,91 @@ class SingleNodeEndManager(BaseNodeEndManager):
         """
         for answer in coaching_answers:
             stage_id = answer.fixed_node.get_stage_id()
-            # print(f"stage {stage_id} Trajectory solved : {answer.traj_solved}")
-            self.logger.info(
-                "Applying coaching result for node=%d stage=%d traj_solved=%d has_proposal=%s",
-                answer.fixed_node.get_id(),
-                stage_id,
-                answer.traj_solved,
-                answer.proposed_answer is not None,
-            )
 
-            if not self._is_valid_coaching_proposal(answer.proposed_answer):
-                # The coaching attempt really happened, but it did not produce a
-                # reusable correction. We still count it as "completed" so the
-                # stage budget can stop retrying endlessly.
+            if not isinstance(answer.fixed_node, AgentNode):
+                raise RuntimeError(f"Coaching returned an unknow type {type(answer.fixed_node)}. Want only AgentNode.")
+
+            injections: List[NodeInjection] = []
+            if answer.main is not None:
+                injections.append(answer.main)
+            injections.extend(answer.extras)
+
+            created_nodes: List[AgentNode] = []
+            executed_nodes: List[AgentNode] = []
+            new_fixed_node: Optional[AgentNode] = None
+            skipped_injections = 0
+
+            for injection_idx, injection in enumerate(injections):
+                if not self._is_valid_coaching_proposal(injection.answer):
+                    skipped_injections += 1
+                    self.logger.warning(
+                        "Skipping invalid coaching injection %d/%d for node=%d stage=%d anchor=%s",
+                        injection_idx + 1,
+                        len(injections),
+                        answer.fixed_node.get_id(),
+                        stage_id,
+                        injection.anchor.value,
+                    )
+                    continue
+
+                created = self._create_injected_node(
+                    fixed_node=answer.fixed_node,
+                    injection=injection,
+                    stage_id=stage_id,
+                    new_fixed_node=new_fixed_node,
+                )
+                if created is None:
+                    skipped_injections += 1
+                    self.logger.warning(
+                        (
+                            "Skipping coaching injection %d/%d for node=%d stage=%d anchor=%s "
+                            "because its anchor is unavailable"
+                        ),
+                        injection_idx + 1,
+                        len(injections),
+                        answer.fixed_node.get_id(),
+                        stage_id,
+                        injection.anchor.value,
+                    )
+                    continue
+
+                created.mark_as_special()
+                created_nodes.append(created)
+                if injection is answer.main:
+                    new_fixed_node = created
+                if injection.send_to_execution:
+                    executed_nodes.append(created)
+
+            if not created_nodes:
                 self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
                 self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved)
                 self.logger.warning(
-                    "Coaching returned an invalid proposal for node=%d stage=%d; skipping reinjection",
+                    (
+                        "Coaching returned no reinjectable node for node=%d stage=%d "
+                        "(injections=%d skipped=%d)"
+                    ),
                     answer.fixed_node.get_id(),
                     stage_id,
+                    len(injections),
+                    skipped_injections,
                 )
                 continue
-            if answer.proposed_answer is None: raise RuntimeError("Impossible fail")
 
-            if isinstance(answer.fixed_node, AgentNode):
-                # We verify if a status is specified 
-                status_dict = answer.add_params.get("status_dict", None)
-                
-                # If true, we use the fixed node as parent
-                if answer.add_params.get("use_fixed_as_parent", False):
-                    if not status_dict:
-                        raise RuntimeError("A use_fixed_as_parent data must have a status dict specified to build the situation")
-                    old_situation = answer.fixed_node.get_situation()
-                    histo = self.graph_manager._build_history(
-                        old_situation.instruction.get_timestamp(),
-                        old_situation.instruction, 
-                        answer.fixed_node.get_data()['say'],
-                        old_situation.history if old_situation.history is not None else []
-                    )
-                    _situ = old_situation.mix_with(
-                        new_history=histo,
-                        new_query=StatusReturn(status_dict)
-                    )
-                    s_node = CompleteSituationNode(
-                        situation=_situ,
-                        parent=answer.fixed_node,
-                        reset_step=False,
-                    )
-                    s_node.step_level-=1 # As we build a child with coaching, but we do not want to increment the step level
-                    answer.fixed_node.add_child(s_node)
-                else:
-                    #Otherwise we add the data at the same level than fixed node
-                    s_node = answer.fixed_node.get_parent()
+            for node in created_nodes:
+                if node in executed_nodes:
+                    continue
+                has_child = hasattr(node, "child") and node.child is not None
+                if not has_child and len(node.alternatives) == 0:
+                    node.mark_as_optimal()
 
-                node_id = self.graph_manager.get_new_node_id()
-                
-                n = AgentNode(
-                    parent=s_node,
-                    id=node_id,
-                    think=answer.proposed_answer['think'],
-                    say=answer.proposed_answer['say'],
-                    action=answer.proposed_answer["action"],
-                    stage_id=stage_id
-                )
-                
-                # print("RECEPT new coaching  com nodes : ", n.get_data())
-                s_node.add_child(n)
-                n.mark_as_special()
-                if n.is_bad():
-                    self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
-                    self.logger.warning(
-                        "Coaching reinjection for node=%d stage=%d produced a malformed answer; keeping the node as a dead leaf",
-                        answer.fixed_node.get_id(),
-                        stage_id,
-                    )
-                else:
-                    self.coaching_pending.put(n)
-                    # The injected coached node is the anchor we will later look
-                    # for in successful descendants to credit this coaching.
-                    attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+            if executed_nodes:
+                attempt_id = self.counter_manager.register_completed_coaching(stage_id, track_future_success=True)
+                for node in executed_nodes:
+                    self.coaching_pending.put(node)
                     if attempt_id is not None:
-                        n.add_coaching_attempt_id(attempt_id)
-
-                # We verify if there is a pre-build child for the node just created.
-                pre_child_data = answer.add_params.get("pre_child",None)
-                if pre_child_data is not None and not n.is_bad():
-                    if not status_dict:
-                        raise RuntimeError("A pre child data must have a status dict specified to build the situation")
-                    old_situation = n.get_situation() #equal to n_situ
-                    histo = self.graph_manager._build_history(
-                        old_situation.instruction.get_timestamp(),
-                        old_situation.instruction, 
-                        answer.proposed_answer['say'],
-                        old_situation.history if old_situation.history is not None else []
-                    )
-                    _situ = old_situation.mix_with(
-                        new_history=histo,
-                        new_query=StatusReturn(status_dict)
-                    )
-                    s_node = CompleteSituationNode(
-                        situation=_situ,
-                        parent=n,
-                        reset_step=False,
-                    )
-                    n.add_alternative_child(s_node)
-                    n2 = AgentNode(
-                        parent=s_node,
-                        id=self.graph_manager.get_new_node_id(),
-                        think=pre_child_data['think'],
-                        say=pre_child_data['say'],
-                        action=pre_child_data["action"],
-                        stage_id=stage_id
-                    )
-                    s_node.add_child(n2)
-                    n2.mark_as_special()
-                    n2.mark_as_optimal()
-                    # self.coaching_pending.put(n2) To Do : stage continuation
-
+                        node.add_coaching_attempt_id(attempt_id)
             else:
-                raise RuntimeError(f"Coaching returned an unknow type {type(answer.fixed_node)}. Want only AgentNode.")
+                self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
 
             self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved) # We do this after to ensure that the node is added before to pending coaching
             self.logger.info(
@@ -165,6 +131,84 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 stage_id,
                 self.counter_manager.get_coaching_budget(stage_id).pending,
             )
+
+    def _create_injected_node(
+        self,
+        *,
+        fixed_node: AgentNode,
+        injection: NodeInjection,
+        stage_id: int,
+        new_fixed_node: Optional[AgentNode],
+    ) -> Optional[AgentNode]:
+        if injection.anchor == ReinjectionAnchor.FIXED_NODE:
+            parent_situation = fixed_node.get_parent()
+        elif injection.anchor == ReinjectionAnchor.RECOVERY_NODE:
+            if injection.status_dict is None:
+                raise RuntimeError("A recovery_node injection requires a status_dict")
+            parent_situation = self._build_recovery_situation(
+                anchor_node=fixed_node,
+                status_dict=injection.status_dict,
+                decrement_step=True,
+                attach_as_alternative=True,
+            )
+        elif injection.anchor == ReinjectionAnchor.RECOVERY_FIXED_NODE:
+            if new_fixed_node is None:
+                return None
+            if injection.status_dict is None:
+                raise RuntimeError("A recovery_fixed_node injection requires a status_dict")
+            parent_situation = self._build_recovery_situation(
+                anchor_node=new_fixed_node,
+                status_dict=injection.status_dict,
+                decrement_step=False,
+                attach_as_alternative=True,
+            )
+        else:
+            raise RuntimeError(f"Unexpected reinjection anchor {injection.anchor}")
+
+        created = AgentNode(
+            parent=parent_situation,
+            id=self.graph_manager.get_new_node_id(),
+            think=injection.answer["think"],
+            say=injection.answer["say"],
+            action=injection.answer["action"],
+            stage_id=stage_id
+        )
+        parent_situation.add_child(created)
+        return created
+
+    def _build_recovery_situation(
+        self,
+        *,
+        anchor_node: AgentNode,
+        status_dict: dict,
+        decrement_step: bool,
+        attach_as_alternative: bool,
+    ) -> CompleteSituationNode:
+        old_situation = anchor_node.get_situation()
+        histo = self.graph_manager._build_history(
+            old_situation.instruction.get_timestamp(),
+            old_situation.instruction,
+            anchor_node.get_data()["say"],
+            old_situation.history if old_situation.history is not None else [],
+        )
+        mixed_situation = old_situation.mix_with(
+            new_history=histo,
+            new_query=StatusReturn(status_dict),
+        )
+        situation_node = CompleteSituationNode(
+            situation=mixed_situation,
+            parent=anchor_node,
+            reset_step=False,
+        )
+        if decrement_step:
+            situation_node.step_level -= 1
+
+        has_primary_child = anchor_node.child is not None if hasattr(anchor_node, "child") else False
+        if attach_as_alternative or has_primary_child:
+            anchor_node.add_alternative_child(situation_node)
+        else:
+            anchor_node.add_child(situation_node)
+        return situation_node
 
 
     

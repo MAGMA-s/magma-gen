@@ -16,7 +16,7 @@ from magma_core.protocol.payload.failure_coaching import (
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent, TrajectoryStep
 from .coach_base import BaseCoach
 
@@ -251,9 +251,10 @@ class FailureCoaching(BaseCoach):
             ):
                 to_remove.append(waiting)
 
+        fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
         self.logger.info(
             "Completed failure coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
-            self.fixed_node.get_id() if self.fixed_node is not None else request.target_node.get_id(),
+            fixed_node.get_id(),
             request.stage_id,
             request.focus.value,
             len(to_remove) + 1,
@@ -261,16 +262,18 @@ class FailureCoaching(BaseCoach):
             len(waitings),
         )
         self.current_payload = None
-        fixed_node = self.fixed_node if self.fixed_node is not None else request.target_node
         self.fixed_node = None
         self.shared_state.add_fixed_answer(FixedAnswer(
                 fixed_node=fixed_node,
-                proposed_answer={
-                    "think":think,
-                    "say" : say,
-                    "action" : action
-                },
-                traj_solved=len(to_remove)+1 # +1 because we also remove the one we just did.
+                traj_solved=len(to_remove)+1, # +1 because we also remove the one we just did.
+                main=NodeInjection(
+                    answer={
+                        "think": think,
+                        "say": say,
+                        "action": action,
+                    },
+                    anchor=ReinjectionAnchor.FIXED_NODE,
+                ),
             ),
             to_remove
         )

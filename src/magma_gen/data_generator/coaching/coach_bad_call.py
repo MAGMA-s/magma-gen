@@ -14,7 +14,7 @@ from magma_core.protocol.payload.bad_call_coaching import (
     BadCallFixPayload,
     BadCallRecoveryPayload,
 )
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.node import RunningNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
@@ -129,8 +129,11 @@ class BadCallCoaching(BaseCoach):
 
         self._finalize_bad_call_answer(
             request,
-            proposed_answer=parsed_answer,
-            add_params={},
+            main=NodeInjection(
+                answer=parsed_answer,
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+            extras=[],
         )
 
     def _on_bad_call_fix_with_recovery_fix(self, fut: Future) -> None:
@@ -177,19 +180,26 @@ class BadCallCoaching(BaseCoach):
 
         self._finalize_bad_call_answer(
             request,
-            proposed_answer=fix_answer,
-            add_params={
-                "pre_child": recovery_answer,
-                "status_dict": self._recovery_status_dict,
-            },
+            main=NodeInjection(
+                answer=fix_answer,
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+            extras=[
+                NodeInjection(
+                    answer=recovery_answer,
+                    anchor=ReinjectionAnchor.RECOVERY_NODE,
+                    status_dict=self._recovery_status_dict,
+                    send_to_execution=True,
+                )
+            ],
         )
 
     def _finalize_bad_call_answer(
         self,
         request: CoachingRequest,
         *,
-        proposed_answer: Dict[str, Any],
-        add_params: Dict[str, Any],
+        main: NodeInjection,
+        extras: List[NodeInjection],
     ) -> None:
         to_remove: List[CoachingRequest] = []
         waitings = self.shared_state.get_waiting_ids_view()
@@ -202,7 +212,7 @@ class BadCallCoaching(BaseCoach):
             ):
                 to_remove.append(waiting)
 
-        fixed_node = self.fixed_node if self.fixed_node is not None else request.target_node
+        fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
         self.logger.info(
             "Completed bad-call coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
             fixed_node.get_id(),
@@ -216,9 +226,9 @@ class BadCallCoaching(BaseCoach):
         self.shared_state.add_fixed_answer(
             FixedAnswer(
                 fixed_node=fixed_node,
-                proposed_answer=proposed_answer,
                 traj_solved=len(to_remove) + 1,
-                add_params=add_params,
+                main=main,
+                extras=extras,
             ),
             to_remove,
         )

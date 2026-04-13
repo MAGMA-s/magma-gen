@@ -3,20 +3,34 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional, TYPE_CHECKING
+from enum import Enum
+from typing import Any, Dict, Optional, TYPE_CHECKING
 from magma_core.base.data_structures import StageState, StageSuccess, ToolErrorFlag
 
 if TYPE_CHECKING:
     from .node import Node
 
+
+class ReinjectionAnchor(Enum):
+    FIXED_NODE = "fixed_node"
+    RECOVERY_NODE = "recovery_node"
+    RECOVERY_FIXED_NODE = "recovery_fixed_node"
+
+
+@dataclass
+class NodeInjection:
+    answer: Dict[str, Any]
+    anchor: ReinjectionAnchor
+    status_dict: Optional[Dict[str, Any]] = None
+    send_to_execution: bool = True
+
+
 @dataclass
 class FixedAnswer:
     fixed_node : Node
-    proposed_answer : Optional[Dict]
     traj_solved : int
-
-    #Allows to specify additional params (specific to coaching)
-    add_params : Dict = field(default_factory=dict)
+    main: Optional[NodeInjection] = None
+    extras: list[NodeInjection] = field(default_factory=list)
     
 
 @dataclass

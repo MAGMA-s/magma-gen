@@ -106,7 +106,6 @@ class SharedCoachingState:
         with self.shared_thread_lock:
             self.waiting_answer.append(FixedAnswer(
                 self.sended.target_node,
-                proposed_answer=None,
                 traj_solved=1
             ))
             self.sended = None
@@ -176,6 +175,20 @@ class BaseCoach():
             if step.node.get_id() == node_id:
                 return step
         return None
+
+    def _require_selected_fixed_node(
+        self,
+        request: CoachingRequest,
+        selected_node,
+    ):
+        if selected_node is None:
+            raise RuntimeError(
+                (
+                    f"{self.__class__.__name__} lost track of the selected fixed node "
+                    f"for terminal={request.terminal_node.get_id()} target={request.target_node.get_id()}"
+                )
+            )
+        return selected_node
 
     def _build_stage_interaction_history(
         self,

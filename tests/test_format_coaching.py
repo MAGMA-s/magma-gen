@@ -1,6 +1,19 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
+"""
+Coverage map for this file:
+
+- Format-coaching request creation and queueing.
+- Bad model outputs being redirected to format coaching instead of execution.
+- Single-agent reinjection semantics after coaching:
+  invalid proposals, executed recovery, non-executed inform recovery, and
+  fix + recovery branching.
+
+This file keeps the structural graph assertions for reinjection. Coach payload
+selection itself is covered by ``test_coaching_debug_runner.py``.
+"""
+
 import importlib.util
 import sys
 import types
@@ -16,15 +29,12 @@ from magma_gen.data_generator.coaching.coach_structure import (
     RepairFocus,
 )
 from magma_gen.data_generator.coaching.router import CoachingRouter
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.single_agent_node import (
     AgentNode,
     CompleteSituationNode as SingleSituationNode,
 )
-from magma_gen.data_generator.data_graph.dual_agent_node import (
-    CommanderNode,
-    CompleteSituationNode as DualSituationNode,
-)
+from magma_gen.data_generator.data_graph.dual_agent_node import CompleteSituationNode as DualSituationNode
 
 _MANAGERS_PATH = Path(__file__).resolve().parents[1] / "src/magma_gen/data_generator/managers"
 
@@ -69,10 +79,6 @@ SingleNodeEndManager = _load_module(
     "magma_gen.data_generator.managers.single_agent.end",
     _MANAGERS_PATH / "single_agent" / "end.py",
 ).SingleNodeEndManager
-DualNodeEndManager = _load_module(
-    "magma_gen.data_generator.managers.dual_agent.end",
-    _MANAGERS_PATH / "dual_agent" / "end.py",
-).DualNodeEndManager
 SingleAgentManager = _load_module(
     "magma_gen.data_generator.managers.single_agent.single_agent",
     _MANAGERS_PATH / "single_agent" / "single_agent.py",
@@ -127,18 +133,6 @@ def _build_single_bad_node(with_parent: bool = False) -> AgentNode:
         id=2,
         think="think-2",
         say="say-2",
-        action="bad-action",
-    )
-
-
-def _build_dual_bad_node() -> CommanderNode:
-    root = DualSituationNode(_make_situation("q0"))
-    return CommanderNode(
-        parent=root,
-        stage_id=0,
-        id=1,
-        think="think-1",
-        say="say-1",
         action="bad-action",
     )
 
@@ -273,6 +267,8 @@ def _drain_queue(queue: Queue) -> None:
         queue.get()
 
 
+# Format request creation and enqueue plumbing.
+
 def test_router_builds_format_request_without_step_summary() -> None:
     bad_node = _build_single_bad_node(with_parent=True)
     router = _build_router()
@@ -333,6 +329,9 @@ def test_try_enqueue_format_coaching_counts_stage_budget() -> None:
     assert coaching_manager.events == [bad_node]
 
 
+# Model outputs that fail formatting should be redirected to coaching instead of
+# being sent to the executor.
+
 def test_single_agent_bad_output_queues_format_coaching_and_not_executor() -> None:
     graph_manager = _FakeGraphManager()
     node_manager = _FakeNodeManager()
@@ -387,6 +386,8 @@ def test_dual_agent_bad_output_queues_format_coaching_and_not_executor() -> None
     assert graph_manager.running_added == []
 
 
+# Single-agent reinjection semantics after coaching.
+
 def test_single_end_invalid_reinjection_is_not_queued() -> None:
     fixed_node = _build_single_bad_node()
     counter_manager = _FakeCounterManager()
@@ -402,8 +403,11 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
     manager.add_coaching_nodes([
         FixedAnswer(
             fixed_node=fixed_node,
-            proposed_answer={"think": "new-think", "say": "new-say", "action": "bad-action"},
             traj_solved=1,
+            main=NodeInjection(
+                answer={"think": "new-think", "say": "new-say", "action": "bad-action"},
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
         )
     ])
 
@@ -412,11 +416,21 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
     assert counter_manager.deleted == [(0, 1)]
 
 
-def test_dual_end_valid_format_reinjection_is_queued_for_executor() -> None:
-    fixed_node = _build_dual_bad_node()
+def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
-    manager = DualNodeEndManager(
+    manager = SingleNodeEndManager(
         graph_manager=graph_manager,  # type: ignore[arg-type]
         coaching_manager=None,
         ollama_worker=None,  # type: ignore[arg-type]
@@ -427,17 +441,151 @@ def test_dual_end_valid_format_reinjection_is_queued_for_executor() -> None:
     manager.add_coaching_nodes([
         FixedAnswer(
             fixed_node=fixed_node,
-            proposed_answer={"think": "new-think", "say": "new-say", "action": {}},
             traj_solved=1,
+            main=NodeInjection(
+                answer={
+                    "think": "recover-think",
+                    "say": "recover-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.RECOVERY_NODE,
+                status_dict={
+                    "error": "take fails : planner error",
+                    "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+                },
+            ),
         )
     ])
 
     assert not manager.coaching_pending.empty()
     queued_node = manager.coaching_pending.get()
-    assert not queued_node.is_bad()
+    recovery_situation = queued_node.get_parent()
+    assert recovery_situation.get_parent() is fixed_node
+    assert recovery_situation in fixed_node.alternatives
+    assert not hasattr(fixed_node, "child") or recovery_situation is not fixed_node.child
+    assert queued_node.get_parent() is not root
     assert counter_manager.registered == [(0, True)]
     assert counter_manager.deleted == [(0, 1)]
 
+
+def test_single_end_inform_recovery_is_added_without_queueing() -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            main=NodeInjection(
+                answer={
+                    "think": "inform-think",
+                    "say": "inform-say",
+                    "action": {},
+                },
+                anchor=ReinjectionAnchor.RECOVERY_NODE,
+                status_dict={
+                    "error": "take fails : planner error",
+                    "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                send_to_execution=False,
+            ),
+        )
+    ])
+
+    assert manager.coaching_pending.empty()
+    assert len(fixed_node.alternatives) == 1
+    recovery_situation = fixed_node.alternatives[0]
+    assert recovery_situation.get_parent() is fixed_node
+    assert len(recovery_situation.childs) == 1
+    assert recovery_situation.childs[0].get_data()["say"] == "inform-say"
+    assert recovery_situation.childs[0].stage_end == 2
+    assert counter_manager.registered == [(0, False)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            main=NodeInjection(
+                answer={
+                    "think": "fixed-think",
+                    "say": "fixed-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+            extras=[
+                NodeInjection(
+                    answer={
+                        "think": "recover-think",
+                        "say": "recover-say",
+                        "action": {"name": "take", "arguments": {"target": "cube"}},
+                    },
+                    anchor=ReinjectionAnchor.RECOVERY_NODE,
+                    status_dict={
+                        "error": "take fails : planner error",
+                        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+                    },
+                    send_to_execution=True,
+                )
+            ],
+        )
+    ])
+
+    assert not manager.coaching_pending.empty()
+    fixed_reinjected = manager.coaching_pending.get()
+    recovery_reinjected = manager.coaching_pending.get()
+    assert fixed_reinjected.get_parent() is root
+    recovery_situation = recovery_reinjected.get_parent()
+    assert recovery_situation.get_parent() is fixed_node
+    assert recovery_situation in fixed_node.alternatives
+    assert recovery_reinjected.get_parent() is not fixed_reinjected.get_parent()
+    assert counter_manager.registered == [(0, True)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+# Small parser unit check for the format coach itself.
 
 def test_format_coach_parses_valid_and_invalid_answers() -> None:
     coach = FormatCoaching(shared_state=SimpleNamespace())  # type: ignore[arg-type]

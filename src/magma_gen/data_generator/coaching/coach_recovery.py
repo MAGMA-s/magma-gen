@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from concurrent.futures import Future
+import copy
 import json
 import logging
 from typing import Any, Dict, List, Optional, Union
@@ -9,7 +10,7 @@ from magma_core.protocol.payload.recover_coaching import (
     PlannerRecoveryPayload,
     InformUserPayload,
 )
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
@@ -23,11 +24,13 @@ RecoveryTarget = Union[AgentNode, CommanderNode]
 class RecoveryCoaching(BaseCoach):
     current_payload: Optional[Any]
     fixed_node: Optional[RecoveryTarget]
+    recovery_status_dict: Optional[Dict[str, Any]]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
         self.fixed_node = None
+        self.recovery_status_dict = None
         self.logger = logging.getLogger("COACHING.RECOVERY")
 
     def build_payload(
@@ -91,24 +94,32 @@ class RecoveryCoaching(BaseCoach):
 
         self.current_payload = payload
         self.fixed_node = request.target_node
+        self.recovery_status_dict = copy.deepcopy(status_return)
         self.shared_state.submit(payload, callback=callback)
         return True
 
     def _get_recovery_status(self, request: CoachingRequest) -> Dict[str, Any]:
         current_stage_steps = self._get_current_stage_steps(request)
+        target_found = False
         for idx, step in enumerate(current_stage_steps):
             if step.node.get_id() != request.target_node.get_id():
                 continue
+            target_found = True
             if idx + 1 < len(current_stage_steps):
                 try:
                     status_dict = json.loads(current_stage_steps[idx + 1].query)
-                except Exception:
-                    status_dict = None
-                if isinstance(status_dict, dict):
-                    return status_dict
+                except Exception as exc:
+                    raise RuntimeError(
+                        "Unable to recover the status dict of the selected fixed node from the following step"
+                    ) from exc
+                if not isinstance(status_dict, dict):
+                    raise RuntimeError(
+                        "The step following the selected fixed node does not expose a dict status return"
+                    )
+                return status_dict
             break
 
-        if request.status_dict is not None:
+        if target_found and request.status_dict is not None:
             return request.status_dict
 
         raise RuntimeError("Unable to recover the status dict for the selected recovery request")
@@ -150,7 +161,12 @@ class RecoveryCoaching(BaseCoach):
             ):
                 to_remove.append(waiting)
 
-        fixed_node = self.fixed_node if self.fixed_node is not None else request.target_node
+        fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
+        if self.recovery_status_dict is None:
+            raise RuntimeError(
+                "Recovery coaching lost track of the status dict associated with the selected fixed node"
+            )
+        recovery_status_dict = copy.deepcopy(self.recovery_status_dict)
         self.logger.info(
             "Completed recovery coaching for node=%d stage=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
             fixed_node.get_id(),
@@ -160,11 +176,18 @@ class RecoveryCoaching(BaseCoach):
             len(waitings),
         )
         self._reset_recovery_state()
+        main = NodeInjection(
+            answer=parsed_answer,
+            anchor=ReinjectionAnchor.RECOVERY_NODE,
+            status_dict=recovery_status_dict,
+            send_to_execution=request.focus == RepairFocus.RECOVER_PLANNER_ERROR,
+        )
+
         self.shared_state.add_fixed_answer(
             FixedAnswer(
                 fixed_node=fixed_node,
-                proposed_answer=parsed_answer,
                 traj_solved=len(to_remove) + 1,
+                main=main,
             ),
             to_remove,
         )
@@ -212,3 +235,4 @@ class RecoveryCoaching(BaseCoach):
     def _reset_recovery_state(self) -> None:
         self.current_payload = None
         self.fixed_node = None
+        self.recovery_status_dict = None

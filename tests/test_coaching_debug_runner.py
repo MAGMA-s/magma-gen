@@ -1,6 +1,19 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
+"""
+Coverage map for this file:
+
+- End-to-end coach execution with a fake LLM client.
+- Payload chaining inside each coach (diagnostic -> fix / recovery).
+- The FixedAnswer objects emitted by the coaching layer.
+
+These tests intentionally stop before graph reinjection. Structural insertion
+into the single-agent graph is covered by ``test_format_coaching.py`` and
+router/focus selection is covered by
+``test_coaching_router_and_end_manager.py``.
+"""
+
 import json
 import time
 
@@ -338,6 +351,52 @@ def _build_generic_failure_case() -> CoachingDebugCase:
     )
 
 
+def _build_suboptimal_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Clean the cubes."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I will inspect the workspace first.",
+        say="Looking around first.",
+        action={"name": "place", "arguments": {"target": "table"}},
+    )
+    first_node.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation("The cube is still on the table."),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="Now take the cube.",
+        say="Taking the cube.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FINISH,
+            stage_state=StageState.ACCEPTABLE,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+    )
+
+
 def _build_text_only_failure_case() -> CoachingDebugCase:
     root = CompleteSituationNode(_make_situation("Answer the user directly."))
     node = AgentNode(
@@ -610,6 +669,9 @@ def _build_linked_missing_action_case() -> CoachingDebugCase:
     )
 
 
+# End-to-end coach execution: payload chains, selected fixed node and
+# FixedAnswer content.
+
 def test_debug_runner_executes_format_case_and_collects_trace() -> None:
     client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
     runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
@@ -619,7 +681,8 @@ def test_debug_runner_executes_format_case_and_collects_trace() -> None:
     assert len(result.requests) == 1
     assert result.selected_request.terminal_event == CoachingTerminalEvent.FORMAT_ERROR
     assert [trace.payload_class for trace in result.traces] == ["FormatFixPayload"]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "new-think",
         "say": "new-say",
         "action": {},
@@ -641,17 +704,21 @@ def test_debug_runner_executes_failure_case_with_fix_and_recovery_payloads() -> 
         "BadCallFixPayload",
         "BadCallRecoveryPayload",
     ]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "fixed-think",
         "say": "fixed-say",
         "action": {},
     }
-    assert result.fixed_answers[0].add_params["pre_child"] == {
+    assert result.fixed_answers[0].fixed_node.get_id() == 2
+    assert result.fixed_answers[0].extras[0].answer == {
         "think": "recover-think",
         "say": "recover-say",
         "action": {},
     }
-    assert result.fixed_answers[0].add_params["status_dict"] == {
+    assert result.fixed_answers[0].extras[0].anchor.value == "recovery_node"
+    assert result.fixed_answers[0].extras[0].send_to_execution is True
+    assert result.fixed_answers[0].extras[0].status_dict == {
         "error": "The tool call was invalid.",
         "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
     }
@@ -675,6 +742,30 @@ def test_debug_runner_failure_diagnostic_trace_includes_queries() -> None:
     assert "ACTION 1: {'name': 'take', 'arguments': {'target': 'blue_cube'}}" in trajectory
     assert "QUERY 2: The blue cube is now in hand." in trajectory
     assert "ACTION 2: {'name': 'place', 'arguments': {'target': 'red_box'}}" in trajectory
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
+
+
+def test_debug_runner_suboptimal_diagnostic_reinjects_selected_step() -> None:
+    client = _FakeClient([
+        '{"error_step": 1}',
+        'CORRECTED_ANSWER {"think":"fixed-think","say":"fixed-say","action":{"name":"take","arguments":{"target":"cube"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("suboptimal_case", _build_suboptimal_case(), timeout_s=1.0)
+
+    assert result.selected_request.focus.value == "generic_divergence"
+    assert [trace.payload_class for trace in result.traces] == [
+        "SubOptimalDiagnosticPayload",
+        "SubOptimalFixPayload",
+    ]
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
+        "think": "fixed-think",
+        "say": "fixed-say",
+        "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
 
 
 def test_debug_runner_text_only_failure_uses_text_constraints_as_memory_for_single_agent() -> None:
@@ -701,12 +792,20 @@ def test_debug_runner_executes_explicit_recovery_case() -> None:
 
     assert result.selected_request.focus.value == "recover_planner_error"
     assert result.selected_request.target_node.get_id() == 1
-    assert [trace.payload_class for trace in result.traces] == ["DiagnosticRecoveryPayload"]
+    assert [trace.payload_class for trace in result.traces] == ["PlannerRecoveryPayload"]
     assert result.traces[0].payload_dict["tool_call"]["name"] == "take"
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "fixed-think",
         "say": "I am trying to take the cube again.",
         "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
+    assert result.fixed_answers[0].main.anchor.value == "recovery_node"
+    assert result.fixed_answers[0].main.send_to_execution is True
+    assert result.fixed_answers[0].main.status_dict == {
+        "error": "take fails : The planner could not compute a valid trajectory.",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
     }
 
 
@@ -721,12 +820,14 @@ def test_debug_runner_prioritizes_recovery_over_missing_action_after_planner_err
     assert result.selected_request.terminal_event == CoachingTerminalEvent.NO_ACTION
     assert result.selected_request.focus.value == "recover_planner_error"
     assert result.selected_request.target_node.get_id() == 1
-    assert [trace.payload_class for trace in result.traces] == ["DiagnosticRecoveryPayload"]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert [trace.payload_class for trace in result.traces] == ["PlannerRecoveryPayload"]
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "fixed-think",
         "say": "I am trying to take the cube again.",
         "action": {"name": "take", "arguments": {"target": "cube"}},
     }
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
 
 
 def test_debug_runner_executes_inform_planner_error_case() -> None:
@@ -738,12 +839,20 @@ def test_debug_runner_executes_inform_planner_error_case() -> None:
     result = runner.run_case("recovery_inform_case", _build_recovery_inform_case(), timeout_s=1.0)
 
     assert result.selected_request.focus.value == "inform_planner_error"
-    assert result.selected_request.target_node.get_id() == 1
+    assert result.selected_request.target_node.get_id() == 2
     assert [trace.payload_class for trace in result.traces] == ["InformUserPayload"]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "inform-think",
         "say": "I cannot continue because taking the cube failed again.",
         "action": {},
+    }
+    assert result.fixed_answers[0].fixed_node.get_id() == 2
+    assert result.fixed_answers[0].main.anchor.value == "recovery_node"
+    assert result.fixed_answers[0].main.send_to_execution is False
+    assert result.fixed_answers[0].main.status_dict == {
+        "error": "The second retry also failed.",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
     }
 
 
@@ -761,11 +870,13 @@ def test_debug_runner_executes_missing_action_case() -> None:
         "MissingActionDiagnosticPayload",
         "MissingActionFixPayload",
     ]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "fixed-think",
         "say": "I am taking the cube now.",
         "action": {"name": "take", "arguments": {"target": "cube"}},
     }
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
 
 
 def test_debug_runner_missing_action_diagnostic_uses_stage_history_and_description() -> None:
@@ -784,6 +895,7 @@ def test_debug_runner_missing_action_diagnostic_uses_stage_history_and_descripti
     assert "ROBOT 1 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" in interaction_history
     assert "USER 2: Now put it in the box." in interaction_history
     assert "ROBOT 2 SAY: I have taken the cube." not in interaction_history
+    assert result.fixed_answers[0].fixed_node.get_id() == 2
 
 
 def test_debug_runner_executes_bad_call_fix_with_recovery_case() -> None:
@@ -802,16 +914,20 @@ def test_debug_runner_executes_bad_call_fix_with_recovery_case() -> None:
         "BadCallFixPayload",
         "BadCallRecoveryPayload",
     ]
-    assert result.fixed_answers[0].proposed_answer == {
+    assert result.fixed_answers[0].main is not None
+    assert result.fixed_answers[0].main.answer == {
         "think": "fixed-think",
         "say": "fixed-say",
         "action": {"name": "take", "arguments": {"target": "cube"}},
     }
-    assert result.fixed_answers[0].add_params["pre_child"] == {
+    assert result.fixed_answers[0].fixed_node.get_id() == 1
+    assert result.fixed_answers[0].extras[0].answer == {
         "think": "recover-think",
         "say": "recover-say",
         "action": {"name": "take", "arguments": {"target": "cube"}},
     }
+    assert result.fixed_answers[0].extras[0].anchor.value == "recovery_node"
+    assert result.fixed_answers[0].extras[0].send_to_execution is True
 
 
 def test_debug_runner_bad_call_diagnostic_uses_full_linked_history() -> None:
@@ -849,24 +965,7 @@ def test_debug_runner_bad_call_diagnostic_stops_at_target_bad_call() -> None:
     assert "ROBOT 2 ACTION: {'name': 'take', 'arguments': {'target': 'cube'}}" not in interaction_history
 
 
-def test_debug_runner_builds_format_requests_without_step_summary() -> None:
-    client = _FakeClient(['{"think":"new-think","say":"new-say","action":{}}'])
-    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
-
-    requests = runner.build_requests(_build_format_case())
-
-    assert len(requests) == 1
-    assert requests[0].terminal_event == CoachingTerminalEvent.FORMAT_ERROR
-
-
-def test_debug_runner_builds_single_request_for_bad_call_recovery_case() -> None:
-    client = _FakeClient(['{"think":"unused","say":"unused","action":{}}'])
-    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
-
-    requests = runner.build_requests(_build_bad_call_recovery_case())
-
-    assert len(requests) == 1
-
+# Debug runner utility behavior, independent from any specific coach branch.
 
 def test_debug_runner_raises_timeout_clearly() -> None:
     client = _FakeClient(['{"think":"late","say":"late","action":{}}'], delay_s=0.1)
