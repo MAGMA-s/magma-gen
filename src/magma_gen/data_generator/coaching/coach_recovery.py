@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
-
-from __future__ import annotations
-
 from concurrent.futures import Future
 import json
 import logging
 from typing import Any, Dict, List, Optional, Union
 
 from magma_core.protocol.payload.recover_coaching import (
-    DiagnosticRecoveryPayload,
-    FixRecoveryActionPayload,
+    PlannerRecoveryPayload,
+    InformUserPayload,
 )
 from magma_gen.data_generator.data_graph import FixedAnswer
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
@@ -24,14 +21,13 @@ RecoveryTarget = Union[AgentNode, CommanderNode]
 
 
 class RecoveryCoaching(BaseCoach):
-    current_payload: Optional[DiagnosticRecoveryPayload]
+    current_payload: Optional[Any]
     fixed_node: Optional[RecoveryTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
         self.fixed_node = None
-        self._current_tools: Optional[List[Dict[str, Any]]] = None
         self.logger = logging.getLogger("COACHING.RECOVERY")
 
     def build_payload(
@@ -41,11 +37,18 @@ class RecoveryCoaching(BaseCoach):
         tools: List[Dict[str, Any]],
         stages_description: List[Dict[str, Any]],
     ) -> bool:
-        if request.terminal_event != CoachingTerminalEvent.FAILURE:
+        if request.terminal_event not in {
+            CoachingTerminalEvent.FAILURE,
+            CoachingTerminalEvent.NO_ACTION,
+            CoachingTerminalEvent.EXCEEDED,
+        }:
             raise RuntimeError(
                 f"Unexpected request family {request.terminal_event} for recovery coach"
             )
-        if request.focus != RepairFocus.EXPLICIT_RECOVER:
+        if request.focus not in {
+            RepairFocus.RECOVER_PLANNER_ERROR,
+            RepairFocus.INFORM_PLANNER_ERROR,
+        }:
             raise RuntimeError(f"Unexpected focus {request.focus} for recovery coach")
         if not isinstance(request.target_node, (AgentNode, CommanderNode)):
             raise RuntimeError("Recovery coaching expects an agent or commander target")
@@ -59,25 +62,36 @@ class RecoveryCoaching(BaseCoach):
             request.error_descriptions,
         )
         status_return = self._get_recovery_status(request)
-
-        payload = DiagnosticRecoveryPayload(
-            stage_description=stage_description,
-            model_answer=request.target_node.get_data(),
-            user_instruction=target_step.query,
-            memory=target_step.memory,
-            tools=tools,
-            attributes=request.target_node.get_situation().attributes,
-            status_return=status_return,
-            error_descriptions=request.error_descriptions,
-            id=0,
-        )
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new recovery payload while one is still active")
 
+        if request.focus in {
+            RepairFocus.RECOVER_PLANNER_ERROR,
+        }:
+            payload = PlannerRecoveryPayload(
+                stage_description=stage_description,
+                interaction_history=self._build_stage_interaction_history(
+                    request,
+                    request.target_node.get_id(),
+                ),
+                tools=tools,
+                status_return=status_return,
+                error_descriptions=request.error_descriptions,
+                id=0,
+            )
+            callback = self._on_recovery_generation
+        else:
+            payload = InformUserPayload(
+                status_return=status_return,
+                is_dual_agent=isinstance(request.target_node, CommanderNode),
+                error_descriptions=request.error_descriptions,
+                id=0,
+            )
+            callback = self._on_recovery_inform
+
         self.current_payload = payload
         self.fixed_node = request.target_node
-        self._current_tools = tools
-        self.shared_state.submit(payload, callback=self._on_recovery_diagnostic)
+        self.shared_state.submit(payload, callback=callback)
         return True
 
     def _get_recovery_status(self, request: CoachingRequest) -> Dict[str, Any]:
@@ -99,27 +113,27 @@ class RecoveryCoaching(BaseCoach):
 
         raise RuntimeError("Unable to recover the status dict for the selected recovery request")
 
-    def _on_recovery_diagnostic(self, fut: Future) -> None:
-        _, list_messages = fut.result()
-        if self.current_payload is None or self._current_tools is None:
-            raise RuntimeError("Getting a recovery diagnostic but current state is incomplete")
-
-        payload = FixRecoveryActionPayload(
-            old_messages=list_messages,
-            attributes=self.current_payload.attributes,
-            tools=self._current_tools,
-            id=0,
-        )
-        self.shared_state.submit(payload, callback=self._on_recovery_fix)
-
-    def _on_recovery_fix(self, fut: Future) -> None:
+    def _on_recovery_generation(self, fut: Future) -> None:
         _, out = fut.result()
+        self._finalize_recovery_output(out, require_action=True)
+
+    def _on_recovery_inform(self, fut: Future) -> None:
+        _, out = fut.result()
+        self._finalize_recovery_output(out, require_action=False)
+
+    def _finalize_recovery_output(
+        self,
+        raw_output: str,
+        *,
+        require_action: bool,
+    ) -> None:
         request = self.shared_state.get_sended_view()
-        parsed_answer = self._parse_corrected_answer(out)
+        parsed_answer = self._parse_corrected_answer(raw_output, require_action=require_action)
         if parsed_answer is None:
             self.logger.warning(
-                "Recovery coaching of node %d failed because the corrected answer is invalid",
+                "Recovery coaching of node %d failed because the corrected answer is invalid for focus=%s",
                 request.target_node.get_id(),
+                request.focus.value,
             )
             self._reset_recovery_state()
             self.shared_state.force_stop_coaching()
@@ -156,7 +170,12 @@ class RecoveryCoaching(BaseCoach):
         )
         self.historic.append(request.terminal_node.get_id())
 
-    def _parse_corrected_answer(self, raw_output: str) -> Optional[Dict[str, Any]]:
+    def _parse_corrected_answer(
+        self,
+        raw_output: str,
+        *,
+        require_action: bool,
+    ) -> Optional[Dict[str, Any]]:
         try:
             out_dict = json.loads(raw_output)
         except Exception:
@@ -164,17 +183,24 @@ class RecoveryCoaching(BaseCoach):
 
         think = out_dict.get("think")
         say = out_dict.get("say")
-        if think is None or say is None or "action" not in out_dict:
+        if think is None or say is None:
             return None
 
-        action = out_dict["action"]
-        if isinstance(action, list):
-            if len(action) == 0:
-                action = {}
-            else:
-                action = action[0]
+        if "action" not in out_dict:
+            if require_action:
+                return None
+            action: Any = {}
+        else:
+            action = out_dict["action"]
+            if isinstance(action, list):
+                if len(action) == 0:
+                    action = {}
+                else:
+                    action = action[0]
 
         if not isinstance(action, dict):
+            return None
+        if require_action and action == {}:
             return None
 
         return {
@@ -186,4 +212,3 @@ class RecoveryCoaching(BaseCoach):
     def _reset_recovery_state(self) -> None:
         self.current_payload = None
         self.fixed_node = None
-        self._current_tools = None

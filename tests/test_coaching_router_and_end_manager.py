@@ -274,6 +274,23 @@ def test_router_returns_missing_action_fix_without_prior_bad_call() -> None:
     assert requests[0].target_node is nodes[0]
 
 
+def test_router_prioritizes_explicit_recover_over_missing_action() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE, result=True),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.NO_ACTION, status_dict=None)
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
 def test_router_returns_single_bad_call_fix_with_recovery_request_for_failure() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "take"}],
@@ -331,7 +348,28 @@ def test_router_prioritizes_explicit_recover_over_other_failure_focuses() -> Non
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.EXPLICIT_RECOVER
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_prioritizes_explicit_recover_over_exceeded() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.NONE,
+                result=True,
+                stage_state=StageState.EXCEEDED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
     assert requests[0].target_node is nodes[0]
 
 
@@ -371,7 +409,28 @@ def test_router_classifies_single_step_planner_failure_as_explicit_recover() -> 
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.EXPLICIT_RECOVER
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[0]
+
+
+def test_router_classifies_two_consecutive_planner_failures_as_inform_planner_error() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(
+                ToolErrorFlag.PLANNER_ERROR,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            ),
+        ],
+    )
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.INFORM_PLANNER_ERROR
     assert requests[0].target_node is nodes[0]
 
 
@@ -397,7 +456,7 @@ def test_router_prioritizes_bad_call_over_suboptimal() -> None:
     assert requests[0].target_node is nodes[0]
 
 
-def test_router_skips_exceeded_without_bad_call() -> None:
+def test_router_prioritizes_explicit_recover_for_exceeded_with_planner_error() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}],
         summaries=[
@@ -413,7 +472,9 @@ def test_router_skips_exceeded_without_bad_call() -> None:
 
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
 
-    assert requests == []
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
+    assert requests[0].target_node is nodes[-1]
 
 
 def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:

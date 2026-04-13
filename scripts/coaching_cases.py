@@ -492,6 +492,96 @@ def no_action_after_successful_take() -> CoachingDebugCase:
     )
 
 
+def planner_error_then_no_action() -> CoachingDebugCase:
+    # Recovery-priority case:
+    # take -> planner error status -> answer({})
+    #
+    # This is useful to verify that a prior planner error still routes to
+    # RECOVER_PLANNER_ERROR even if the terminal node itself is a no-action answer.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
+
+    take_node, after_take = _append_step(
+        root,
+        node_id=1,
+        think="I should take the red cube.",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+        next_query={
+            "error": "grab_item_by_id fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        },
+    )
+    if after_take is None:
+        raise RuntimeError("after_take should exist in planner_error_then_no_action")
+
+    answer_node, _ = _append_step(
+        after_take,
+        node_id=2,
+        think="I cannot continue right now.",
+        say="I could not take the cube.",
+        action={},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        error_descriptions=["The motion planner failed to compute a valid trajectory."],
+    )
+
+
+def double_planner_error_then_inform() -> CoachingDebugCase:
+    # Inform-priority case:
+    # take -> planner error status -> retry take -> planner error
+    #
+    # This is useful to verify the edge case where two planner errors in a row
+    # should stop retrying and route to INFORM_PLANNER_ERROR.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
+
+    first_take_node, after_first_take = _append_step(
+        root,
+        node_id=1,
+        think="I should take the red cube.",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+        next_query={
+            "error": "grab_item_by_id fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        },
+    )
+    if after_first_take is None:
+        raise RuntimeError("after_first_take should exist in double_planner_error_then_inform")
+
+    retry_node, _ = _append_step(
+        after_first_take,
+        node_id=2,
+        think="I should retry the same action once.",
+        say="I am trying to take the red cube again.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(
+            ToolErrorFlag.PLANNER_ERROR,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=retry_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The second retry also failed because no path was found.",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        },
+        error_descriptions=["The motion planner failed twice in a row."],
+    )
+
+
 CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "format_single_bad_action": format_single_bad_action,
     "failure_single_bad_call": failure_single_bad_call,
@@ -500,6 +590,8 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "suboptimal_fetch_take_take_put": suboptimal_fetch_take_take_put,
     "no_action_after_bad_call": no_action_after_bad_call,
     "no_action_after_successful_take": no_action_after_successful_take,
+    "planner_error_then_no_action": planner_error_then_no_action,
+    "double_planner_error_then_inform": double_planner_error_then_inform,
 }
 
 

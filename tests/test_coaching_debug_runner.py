@@ -444,6 +444,112 @@ def _build_recovery_failure_case() -> CoachingDebugCase:
     )
 
 
+def _build_recovery_no_action_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should take the cube.",
+        say="Taking it now.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    first_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.PLANNER_ERROR,
+            result=False,
+        )
+    )
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation(json.dumps({
+            "error": "take fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        })),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="I cannot proceed.",
+        say="I could not take the cube.",
+        action={},
+    )
+    second_node.set_step_summary(_make_summary(ToolErrorFlag.NONE, result=True))
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        error_descriptions=["The motion planner failed to compute a path."],
+    )
+
+
+def _build_recovery_inform_case() -> CoachingDebugCase:
+    root = CompleteSituationNode(_make_situation("Take the cube."))
+    first_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="I should take the cube.",
+        say="Taking it now.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    first_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.PLANNER_ERROR,
+            result=False,
+        )
+    )
+    root.add_child(first_node)
+
+    second_situation = CompleteSituationNode(
+        _make_situation(json.dumps({
+            "error": "take fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        })),
+        parent=first_node,
+        reset_step=False,
+    )
+    first_node.add_child(second_situation)
+
+    second_node = AgentNode(
+        parent=second_situation,
+        stage_id=0,
+        id=2,
+        think="I will retry the same action.",
+        say="Trying to take it again.",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    second_node.set_step_summary(
+        _make_summary(
+            ToolErrorFlag.PLANNER_ERROR,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        )
+    )
+    second_situation.add_child(second_node)
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The second retry also failed.",
+            "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+        },
+        error_descriptions=["The motion planner failed twice in a row."],
+    )
+
+
 def _build_missing_action_case() -> CoachingDebugCase:
     root = CompleteSituationNode(_make_situation("Take the cube."))
     node = AgentNode(
@@ -587,24 +693,57 @@ def test_debug_runner_text_only_failure_uses_text_constraints_as_memory_for_sing
 
 def test_debug_runner_executes_explicit_recovery_case() -> None:
     client = _FakeClient([
-        "APPLICABLE CONSTRAINTS:\n- keep the same goal\nRUNTIME LIMITATION:\n- planner failed\nWHAT REMAINS VALID:\n- the take tool is still appropriate\nREQUIRED CORRECTION:\n- retry by issuing a corrected recovery answer\nEXPECTED TOOL INTENT:\n- tool: take\nNOTES FOR FINAL ANSWER:\n- stay concise",
         '{"think":"fixed-think","say":"I am trying to take the cube again.","action":{"name":"take","arguments":{"target":"cube"}}}',
     ])
     runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
 
     result = runner.run_case("recovery_failure_case", _build_recovery_failure_case(), timeout_s=1.0)
 
-    assert result.selected_request.focus.value == "explicit_recover"
+    assert result.selected_request.focus.value == "recover_planner_error"
     assert result.selected_request.target_node.get_id() == 1
-    assert [trace.payload_class for trace in result.traces] == [
-        "DiagnosticRecoveryPayload",
-        "FixRecoveryActionPayload",
-    ]
+    assert [trace.payload_class for trace in result.traces] == ["DiagnosticRecoveryPayload"]
     assert result.traces[0].payload_dict["tool_call"]["name"] == "take"
     assert result.fixed_answers[0].proposed_answer == {
         "think": "fixed-think",
         "say": "I am trying to take the cube again.",
         "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
+
+
+def test_debug_runner_prioritizes_recovery_over_missing_action_after_planner_error() -> None:
+    client = _FakeClient([
+        '{"think":"fixed-think","say":"I am trying to take the cube again.","action":{"name":"take","arguments":{"target":"cube"}}}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("recovery_no_action_case", _build_recovery_no_action_case(), timeout_s=1.0)
+
+    assert result.selected_request.terminal_event == CoachingTerminalEvent.NO_ACTION
+    assert result.selected_request.focus.value == "recover_planner_error"
+    assert result.selected_request.target_node.get_id() == 1
+    assert [trace.payload_class for trace in result.traces] == ["DiagnosticRecoveryPayload"]
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "fixed-think",
+        "say": "I am trying to take the cube again.",
+        "action": {"name": "take", "arguments": {"target": "cube"}},
+    }
+
+
+def test_debug_runner_executes_inform_planner_error_case() -> None:
+    client = _FakeClient([
+        '{"think":"inform-think","say":"I cannot continue because taking the cube failed again."}',
+    ])
+    runner = CoachingDebugRunner(TracingLMWorker(client=client), poll_interval_s=0.01)
+
+    result = runner.run_case("recovery_inform_case", _build_recovery_inform_case(), timeout_s=1.0)
+
+    assert result.selected_request.focus.value == "inform_planner_error"
+    assert result.selected_request.target_node.get_id() == 1
+    assert [trace.payload_class for trace in result.traces] == ["InformUserPayload"]
+    assert result.fixed_answers[0].proposed_answer == {
+        "think": "inform-think",
+        "say": "I cannot continue because taking the cube failed again.",
+        "action": {},
     }
 
 

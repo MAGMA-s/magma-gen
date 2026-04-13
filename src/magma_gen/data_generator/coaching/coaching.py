@@ -68,8 +68,16 @@ class CoachingManager():
         }:
             return "bad_call"
 
-        if request.focus == RepairFocus.EXPLICIT_RECOVER:
-            if request.terminal_event != CoachingTerminalEvent.FAILURE:
+        if request.focus in {
+            RepairFocus.EXPLICIT_RECOVER,
+            RepairFocus.RECOVER_PLANNER_ERROR,
+            RepairFocus.INFORM_PLANNER_ERROR,
+        }:
+            if request.terminal_event not in {
+                CoachingTerminalEvent.FAILURE,
+                CoachingTerminalEvent.NO_ACTION,
+                CoachingTerminalEvent.EXCEEDED,
+            }:
                 raise RuntimeError(
                     f"Unexpected event {request.terminal_event} for recovery focus {request.focus}"
                 )
