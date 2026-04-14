@@ -20,6 +20,8 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from magma_core.base.data_structures import (
     Situation,
     ToolErrorFlag,
@@ -304,39 +306,39 @@ def test_router_prioritizes_explicit_recover_over_missing_action() -> None:
     assert requests[0].target_node is nodes[0]
 
 
-def test_router_returns_single_bad_call_fix_with_recovery_request_for_failure() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "take"}],
-        summaries=[
+@pytest.mark.parametrize(
+    ("terminal_event", "final_summary"),
+    [
+        pytest.param(
+            CoachingTerminalEvent.FAILURE,
             _make_summary(ToolErrorFlag.BAD_CALL, result=False),
-            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
-        ],
-    )
-    router = _build_router()
-
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
-
-    assert [request.focus for request in requests] == [
-        RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
-    ]
-    assert [request.target_node for request in requests] == [nodes[0]]
-
-
-def test_router_returns_bad_call_fix_with_recovery_request_for_exceeded() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "take"}],
-        summaries=[
-            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            id="failure",
+        ),
+        pytest.param(
+            CoachingTerminalEvent.EXCEEDED,
             _make_summary(
                 ToolErrorFlag.BAD_CALL,
                 result=False,
                 stage_state=StageState.EXCEEDED,
             ),
+            id="exceeded",
+        ),
+    ],
+)
+def test_router_returns_bad_call_fix_with_recovery_request(
+    terminal_event: CoachingTerminalEvent,
+    final_summary: StepStatusSummary,
+) -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+            final_summary,
         ],
     )
     router = _build_router()
 
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+    requests = router.build_requests(nodes[-1], terminal_event, status_dict={"error": "boom"})
 
     assert [request.focus for request in requests] == [
         RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
@@ -344,42 +346,43 @@ def test_router_returns_bad_call_fix_with_recovery_request_for_exceeded() -> Non
     assert [request.target_node for request in requests] == [nodes[0]]
 
 
-def test_router_prioritizes_explicit_recover_over_other_failure_focuses() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "place"}],
-        summaries=[
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+@pytest.mark.parametrize(
+    ("terminal_event", "final_summary"),
+    [
+        pytest.param(
+            CoachingTerminalEvent.FAILURE,
             _make_summary(
                 ToolErrorFlag.BAD_CALL,
                 result=False,
                 stage_success=StageSuccess.FAILED,
             ),
-        ],
-    )
-    router = _build_router()
-
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
-
-    assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
-    assert requests[0].target_node is nodes[0]
-
-
-def test_router_prioritizes_explicit_recover_over_exceeded() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "place"}],
-        summaries=[
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            id="failure_focuses",
+        ),
+        pytest.param(
+            CoachingTerminalEvent.EXCEEDED,
             _make_summary(
                 ToolErrorFlag.NONE,
                 result=True,
                 stage_state=StageState.EXCEEDED,
             ),
+            id="exceeded",
+        ),
+    ],
+)
+def test_router_prioritizes_explicit_recover_over_other_focuses(
+    terminal_event: CoachingTerminalEvent,
+    final_summary: StepStatusSummary,
+) -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            final_summary,
         ],
     )
     router = _build_router()
 
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+    requests = router.build_requests(nodes[-1], terminal_event, status_dict={"error": "boom"})
 
     assert len(requests) == 1
     assert requests[0].focus == RepairFocus.RECOVER_PLANNER_ERROR
@@ -426,42 +429,43 @@ def test_router_classifies_single_step_planner_failure_as_explicit_recover() -> 
     assert requests[0].target_node is nodes[0]
 
 
-def test_router_classifies_two_consecutive_planner_failures_as_inform_planner_error() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "take"}],
-        summaries=[
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+@pytest.mark.parametrize(
+    ("terminal_event", "final_summary"),
+    [
+        pytest.param(
+            CoachingTerminalEvent.FAILURE,
             _make_summary(
                 ToolErrorFlag.PLANNER_ERROR,
                 result=False,
                 stage_success=StageSuccess.FAILED,
             ),
-        ],
-    )
-    router = _build_router()
-
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
-
-    assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.INFORM_PLANNER_ERROR
-    assert requests[0].target_node is nodes[1]
-
-
-def test_router_classifies_two_consecutive_planner_errors_as_inform_planner_error_for_exceeded() -> None:
-    _, nodes = _build_agent_chain(
-        actions=[{"name": "take"}, {"name": "take"}],
-        summaries=[
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            id="failure",
+        ),
+        pytest.param(
+            CoachingTerminalEvent.EXCEEDED,
             _make_summary(
                 ToolErrorFlag.PLANNER_ERROR,
                 result=False,
                 stage_state=StageState.EXCEEDED,
             ),
+            id="exceeded",
+        ),
+    ],
+)
+def test_router_classifies_two_consecutive_planner_errors_as_inform_planner_error(
+    terminal_event: CoachingTerminalEvent,
+    final_summary: StepStatusSummary,
+) -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            final_summary,
         ],
     )
     router = _build_router()
 
-    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.EXCEEDED, status_dict={"error": "boom"})
+    requests = router.build_requests(nodes[-1], terminal_event, status_dict={"error": "boom"})
 
     assert len(requests) == 1
     assert requests[0].focus == RepairFocus.INFORM_PLANNER_ERROR

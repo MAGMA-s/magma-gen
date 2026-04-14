@@ -37,8 +37,10 @@ from magma_gen.data_generator.data_graph.single_agent_node import (
 from magma_gen.data_generator.data_graph.dual_agent_node import CompleteSituationNode as DualSituationNode
 
 _MANAGERS_PATH = Path(__file__).resolve().parents[1] / "src/magma_gen/data_generator/managers"
+_EXECUTOR_PATH = Path(__file__).resolve().parents[1] / "src" / "magma_gen" / "executor"
 
 _executor_stub = types.ModuleType("magma_gen.executor")
+_executor_stub.__path__ = [str(_EXECUTOR_PATH)]
 
 
 class _ToolsGenExecutor:
@@ -210,7 +212,10 @@ class _FakeGraphManager:
 
 class _FakeToolExecutor:
     def get_tools(self):
-        return [{"name": "take"}, {"name": "place"}]
+        return [
+            {"name": "take", "description": "Take an object."},
+            {"name": "place", "description": "Place the held object."},
+        ]
 
 
 class _FakeNodeManager:
