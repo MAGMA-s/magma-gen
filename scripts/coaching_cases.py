@@ -82,12 +82,15 @@ def _make_summary(
     )
 
 
-def _base_descriptions() -> Dict:
+def _base_descriptions(error_list : list[str] = []) -> Dict:
+    t_d = ""
+    if error_list:
+        t_d = "Active Errors :\n" + '\n-'.join(error_list) + "\n"
     return {
         "task_description": "Help the robot complete the user task safely and efficiently.",
         "stages_description": [
             {
-                "goal_description": "A red cube must be placed into the red box",
+                "goal_description": "A red cube must be placed into the red box" + t_d,
                 "instruction": "Can you clean the remaining cubes on the table?",
                 "empty_instruction": False,
                 "text_only": False,
@@ -577,6 +580,176 @@ def double_planner_error_then_inform() -> CoachingDebugCase:
         error_descriptions=["The motion planner failed twice in a row."],
     )
 
+def injection_error_failure() -> CoachingDebugCase:
+    # Injection error followed by a failure (NO ACTION)
+    # Must normally trigger an injection failure.
+    root = CompleteSituationNode(_make_situation("Take one red cube."))
+
+    _, after_fetch = _append_step(
+        root,
+        node_id=1,
+        think="The user want me to take a red cube. I will fetch object position first.",
+        say="I am taking the red cube.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="red_cube_1, red_cube_2 and blue_cube_1 are on the table",
+    )
+    if after_fetch is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    _, after_take = _append_step(
+        after_fetch,
+        node_id=2,
+        think="The user want me to take a red cube. The status indicates that red_cube_1 is on the table. I must take it",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_1"}},
+        summary=_make_summary(ToolErrorFlag.INJECTION_ERROR, result=False),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    if after_take is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    answer_node, _ = _append_step(
+        after_take,
+        node_id=3,
+        think="The status indicates that cube is unreachable i must inform the user about this",
+        say="I cannot take the cube",
+        action={},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(["The red_cube_1 is unreachable. You can try another cube."]),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+    )
+
+def injection_error_bad_call() -> CoachingDebugCase:
+    # Injection error followed by a bad call
+    # Must normally trigger an injection failure.
+    root = CompleteSituationNode(_make_situation("Take one red cube."))
+
+    _, after_fetch = _append_step(
+        root,
+        node_id=1,
+        think="The user want me to take a red cube. I will fetch object position first.",
+        say="I am taking the red cube.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="red_cube_1, red_cube_2 and blue_cube_1 are on the table",
+    )
+    if after_fetch is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    _, after_take = _append_step(
+        after_fetch,
+        node_id=2,
+        think="The user want me to take a red cube. The status indicates that red_cube_1 is on the table. I must take it",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_1"}},
+        summary=_make_summary(ToolErrorFlag.INJECTION_ERROR, result=False),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    if after_take is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    _, bad_call = _append_step(
+        after_take,
+        node_id=3,
+        think="The status indicates that cube is unreachable i must try again",
+        say="I am retrying to take a red cube",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.BAD_CALL, result=False),
+        next_query={
+            "error": "unknown object red_cube",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        },
+    )
+
+    if bad_call is None:
+        raise RuntimeError("bad_call should exist in no_action_after_successful_take")
+
+    answer_node, _ = _append_step(
+        bad_call,
+        node_id=4,
+        think="The status indicates that cube is unreachable i must inform the user about this",
+        say="I cannot take the cube",
+        action={},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(["The red_cube_1 is unreachable. You can try another cube."]),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+    )
+
+def injection_error_exceed() -> CoachingDebugCase:
+    # Injection error followed by a exceed
+    # Must normally trigger an injection failure.
+    root = CompleteSituationNode(_make_situation("Take one red cube."))
+
+    _, after_fetch = _append_step(
+        root,
+        node_id=1,
+        think="The user want me to take a red cube. I will fetch object position first.",
+        say="I am taking the red cube.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="red_cube_1, red_cube_2 and blue_cube_1 are on the table",
+    )
+    if after_fetch is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    _, take = _append_step(
+        after_fetch,
+        node_id=2,
+        think="The user want me to take a red cube. The status indicates that red_cube_1 is on the table. I must take it",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_1"}},
+        summary=_make_summary(ToolErrorFlag.INJECTION_ERROR, result=False),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    if take is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+    
+    _, after_take = _append_step(
+        take,
+        node_id=3,
+        think="The user want me to take a red cube. The status indicates that red_cube_1 is on the table. I must take it",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_1"}},
+        summary=_make_summary(ToolErrorFlag.INJECTION_ERROR, result=False),
+        next_query="red_cube_1 is unreachable",
+    )
+
+    if after_take is None:
+        raise RuntimeError("after_take should exist in no_action_after_successful_take")
+
+    answer_node, _ = _append_step(
+        after_take,
+        node_id=4,
+        think="The status indicates that cube is unreachable i must try again",
+        say="I am retrying to take a red cube",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "blue_cube_1"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="You have a blue_cube_1 in your gripper"
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(["The red_cube_1 is unreachable. You can try another cube."]),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.EXCEEDED,
+    )
+
 
 CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "format_single_bad_action": format_single_bad_action,
@@ -588,6 +761,9 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "no_action_after_successful_take": no_action_after_successful_take,
     "planner_error_then_no_action": planner_error_then_no_action,
     "double_planner_error_then_inform": double_planner_error_then_inform,
+    "injection_error_failure" : injection_error_failure,
+    "injection_error_bad_call" : injection_error_bad_call,
+    "injection_error_exceed": injection_error_exceed
 }
 
 

@@ -61,12 +61,6 @@ class FailureCoaching(BaseCoach):
         }:
             raise RuntimeError(f"Unexpected focus {request.focus} for failure coach")
 
-        # TODO: POst Injection - Error
-        # if request.focus == RepairFocus.POST_INJECTION_RECOVERY:
-        #     if recovery_helper is None:
-        #         raise RuntimeError("A recovery helper is required for post-injection recovery")
-        #     return recovery_helper.build_payload(request)
-
         stage_description = self._enrich_stage_description(
             goal_description,
             request.error_descriptions,
