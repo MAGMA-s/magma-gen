@@ -1,8 +1,18 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
+"""
+Coverage map for this file:
+
+- Empty-tool classification for non-text stages.
+- Soft-reset policy in the generation executor, which should stay reserved
+  for planner errors and not bad calls.
+"""
+
 from types import SimpleNamespace
 import threading
+
+import pytest
 
 from magma_core.base.data_structures import StageState, ToolErrorFlag
 from magma_gen.executor.gen_executor import ToolsGenExecutor
@@ -121,17 +131,19 @@ def test_check_empty_tool_non_text_stage_uses_none_error_flag() -> None:
     assert out[12].error_flags == [ToolErrorFlag.NONE]
 
 
-def test_verif_ended_tool_soft_reset_only_for_planner_error() -> None:
-    executor = _build_executor({0: _FakeToolInfos(ToolErrorFlag.PLANNER_ERROR)})
+@pytest.mark.parametrize(
+    ("flag", "expected_soft_reset"),
+    [
+        pytest.param(ToolErrorFlag.PLANNER_ERROR, [True], id="planner_error"),
+        pytest.param(ToolErrorFlag.BAD_CALL, [False], id="bad_call"),
+    ],
+)
+def test_verif_ended_tool_soft_reset_policy(
+    flag: ToolErrorFlag,
+    expected_soft_reset: list[bool],
+) -> None:
+    executor = _build_executor({0: _FakeToolInfos(flag)})
 
     executor.verif_ended_tool(obs={})
 
-    assert executor.env_execution_manager.captured_soft_reset == [True]
-
-
-def test_verif_ended_tool_does_not_soft_reset_bad_call() -> None:
-    executor = _build_executor({0: _FakeToolInfos(ToolErrorFlag.BAD_CALL)})
-
-    executor.verif_ended_tool(obs={})
-
-    assert executor.env_execution_manager.captured_soft_reset == [False]
+    assert executor.env_execution_manager.captured_soft_reset == expected_soft_reset

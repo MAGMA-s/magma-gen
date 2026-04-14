@@ -84,7 +84,10 @@ def _base_descriptions():
 
 
 def _base_tools():
-    return [{"name": "take"}, {"name": "place"}]
+    return [
+        {"name": "take", "description": "Take an object."},
+        {"name": "place", "description": "Place the held object."},
+    ]
 
 
 class _FakeClient(LLMClientBase):

@@ -69,7 +69,7 @@ class CoachingManager():
             return "bad_call"
 
         if request.focus in {
-            RepairFocus.EXPLICIT_RECOVER,
+            RepairFocus.INJECTION_DIVERGENCE,
             RepairFocus.RECOVER_PLANNER_ERROR,
             RepairFocus.INFORM_PLANNER_ERROR,
         }:

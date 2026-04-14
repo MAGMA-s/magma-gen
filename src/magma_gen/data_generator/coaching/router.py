@@ -259,9 +259,11 @@ class CoachingRouter:
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+        
         planner_focus, planner_target = self._get_planner_error_focus(current_stage_steps, terminal_event)
         if planner_focus is not None and planner_target is not None:
             return [(planner_focus, planner_target)]
+        
         if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
             return [(RepairFocus.BAD_CALL_FIX, current_stage_steps[0].node)]
         
@@ -269,12 +271,15 @@ class CoachingRouter:
         if bad_call_focus is not None and bad_call_target is not None:
             return [(bad_call_focus, bad_call_target)]
 
-        if terminal_event == CoachingTerminalEvent.EXCEEDED:
-            # todo : Handle error injection case
-            return []
-
         if terminal_event == CoachingTerminalEvent.NO_ACTION:
             return [(RepairFocus.MISSING_ACTION_FIX, terminal_step.node)]
+
+        injection_focus, injection_target = self._get_injection_focus(current_stage_steps)
+        if injection_focus is not None and injection_target is not None:
+            return [(injection_focus, injection_target)]
+
+        if terminal_event == CoachingTerminalEvent.EXCEEDED:
+            return [] # We do not do generic divergence on exceeded without any detected error.
 
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
 
@@ -343,24 +348,16 @@ class CoachingRouter:
 
         return None, None
 
-    # def _get_unresolved_injection_target(
-    #     self,
-    #     current_stage_steps: List[TrajectoryStep],
-    # ) -> Optional[RunningNode]:
-    #     last_injection_idx = None
-    #     for idx, step in enumerate(current_stage_steps):
-    #         if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.INJECTION_ERROR:
-    #             last_injection_idx = idx
+    def _get_injection_focus(
+        self,
+        current_stage_steps: List[TrajectoryStep],
+    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
+        
+        for step in current_stage_steps:
+            if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.INJECTION_ERROR:
+                return RepairFocus.INJECTION_DIVERGENCE, current_stage_steps[-1].node
 
-    #     if last_injection_idx is None:
-    #         return None
-
-    #     for later_step in current_stage_steps[last_injection_idx + 1 :]:
-    #         later_flag = later_step.get_step_summary().get_single_error_flag()
-    #         if later_flag == ToolErrorFlag.NONE and later_step.answer['action'] != {}:
-    #             return None
-
-    #     return current_stage_steps[last_injection_idx].node
+        return None, None
 
     def _is_supported(
         self,
@@ -371,7 +368,7 @@ class CoachingRouter:
             return focus == RepairFocus.FORMAT_FIX
 
         if focus in {
-            RepairFocus.EXPLICIT_RECOVER,
+            RepairFocus.INJECTION_DIVERGENCE,
             RepairFocus.RECOVER_PLANNER_ERROR,
             RepairFocus.INFORM_PLANNER_ERROR,
         }:
@@ -380,9 +377,6 @@ class CoachingRouter:
                 CoachingTerminalEvent.NO_ACTION,
                 CoachingTerminalEvent.EXCEEDED,
             }
-
-        if focus == RepairFocus.POST_INJECTION_RECOVERY:
-            return False
         
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
             return focus in {

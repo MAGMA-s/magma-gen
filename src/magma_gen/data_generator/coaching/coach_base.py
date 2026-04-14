@@ -148,7 +148,7 @@ class BaseCoach():
         bullet_list = "\n".join(f"- {desc}" for desc in runtime_errors)
         return (
             f"{stage_description}\n\n"
-            "Active environment errors for this trajectory:\n"
+            "Active environment errors (Not known by the agent):\n"
             f"{bullet_list}"
         )
     

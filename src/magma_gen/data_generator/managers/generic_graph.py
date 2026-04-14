@@ -408,11 +408,6 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
             status.mess if status.mess else '',
         )
 
-        # We keep stage-error descriptions in the status payload so recovery and
-        # coaching can distinguish environment uncertainty from planner errors.
-        # if any(status.error_descriptions):
-        #     status_dict["error_descriptions"] = status.error_descriptions
-
         return status_dict
 
 
