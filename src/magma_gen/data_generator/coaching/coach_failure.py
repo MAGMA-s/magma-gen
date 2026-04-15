@@ -130,16 +130,16 @@ class FailureCoaching(BaseCoach):
         list_messages: List[dict],
         request: CoachingRequest,
     ) -> TrajectoryStep:
-        current_stage_steps = self._get_current_stage_steps(request)
-        fallback_step = current_stage_steps[-1]
+        stage_steps = self._get_diagnosable_steps(request)
+        fallback_step = stage_steps[-1]
 
         try:
             out_dict = json.loads(list_messages[-1]["content"])
             error_step = int(out_dict["error_step"])
             step_index = error_step - 1
-            if step_index < 0 or step_index >= len(current_stage_steps):
+            if step_index < 0 or step_index >= len(stage_steps):
                 raise RuntimeError("Failure diagnosis selected an out-of-range step")
-            return current_stage_steps[step_index]
+            return stage_steps[step_index]
         except Exception as exc:
             self.logger.warning(
                 "Failure diagnostic for node %d did not yield a valid causal step, falling back to terminal step: %s",

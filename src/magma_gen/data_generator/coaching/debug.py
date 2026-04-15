@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from queue import Queue
 from typing import Any, Dict, List, Optional, Union
 import copy
+import json
 import logging
 import threading
 import time
@@ -27,6 +28,14 @@ TerminalNode = Union[CommanderNode, AgentNode]
 
 
 @dataclass
+class DebugNodeCoachingState:
+    node_id: int
+    created_by_coaching: Optional[str] = None
+    diagnostic_types: List[str] = field(default_factory=list)
+    trajectory_diagnostic_applied: bool = False
+
+
+@dataclass
 class CoachingDebugCase:
     descriptions: Dict[str, Any]
     tools: List[Dict[str, Any]]
@@ -35,6 +44,7 @@ class CoachingDebugCase:
     status_dict: Optional[Dict[str, Any]] = None
     error_descriptions: List[str] = field(default_factory=list)
     format_entrypoint: bool = False
+    initial_node_coaching: List[DebugNodeCoachingState] = field(default_factory=list)
 
 
 @dataclass
@@ -44,7 +54,8 @@ class WorkerTrace:
     payload_id: int
     payload_dict: Optional[Dict[str, Any]]
     prompt: Optional[str]
-    raw_response: Any
+    assistant_content: Optional[str]
+    assistant_reasoning: Optional[str]
     error: Optional[str] = None
     error_traceback: Optional[str] = None
 
@@ -87,6 +98,117 @@ class TracingLMWorker(LMWorker):
         self._traces: List[WorkerTrace] = []
         self._callback_errors: List[BaseException] = []
 
+    def _stringify_response_part(self, value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list):
+            parts = [
+                part
+                for part in (self._stringify_response_part(item) for item in value)
+                if part
+            ]
+            if len(parts) == 0:
+                return None
+            return "\n".join(parts)
+        if isinstance(value, dict):
+            text = value.get("text")
+            if isinstance(text, str):
+                return text
+            content = value.get("content")
+            if isinstance(content, str):
+                return content
+            return json.dumps(value, ensure_ascii=False, default=str)
+
+        for attr_name in ("text", "content"):
+            attr_value = getattr(value, attr_name, None)
+            if isinstance(attr_value, str):
+                return attr_value
+
+        return str(value)
+
+    def _extract_assistant_fields_from_candidate(
+        self,
+        candidate: Any,
+    ) -> tuple[Optional[str], Optional[str]]:
+        if candidate is None:
+            return None, None
+
+        if isinstance(candidate, str):
+            return candidate, None
+
+        if isinstance(candidate, dict):
+            message = candidate.get("message")
+            if message is not None:
+                content, reasoning = self._extract_assistant_fields_from_candidate(message)
+                if content is not None or reasoning is not None:
+                    return content, reasoning
+
+            choices = candidate.get("choices")
+            if isinstance(choices, list):
+                for choice in choices:
+                    content, reasoning = self._extract_assistant_fields_from_candidate(choice)
+                    if content is not None or reasoning is not None:
+                        return content, reasoning
+
+            content = self._stringify_response_part(candidate.get("content"))
+            reasoning = self._stringify_response_part(
+                candidate.get("reasoning")
+                or candidate.get("reasoning_content")
+                or candidate.get("thinking")
+            )
+            if content is not None or reasoning is not None:
+                return content, reasoning
+
+            delta = candidate.get("delta")
+            if delta is not None:
+                return self._extract_assistant_fields_from_candidate(delta)
+
+            return None, None
+
+        if isinstance(candidate, list):
+            for item in reversed(candidate):
+                content, reasoning = self._extract_assistant_fields_from_candidate(item)
+                if content is not None or reasoning is not None:
+                    return content, reasoning
+            return None, None
+
+        message = getattr(candidate, "message", None)
+        if message is not None:
+            content, reasoning = self._extract_assistant_fields_from_candidate(message)
+            if content is not None or reasoning is not None:
+                return content, reasoning
+
+        choices = getattr(candidate, "choices", None)
+        if choices is not None:
+            content, reasoning = self._extract_assistant_fields_from_candidate(choices)
+            if content is not None or reasoning is not None:
+                return content, reasoning
+
+        content = self._stringify_response_part(getattr(candidate, "content", None))
+        reasoning = self._stringify_response_part(
+            getattr(candidate, "reasoning", None)
+            or getattr(candidate, "reasoning_content", None)
+            or getattr(candidate, "thinking", None)
+        )
+        if content is not None or reasoning is not None:
+            return content, reasoning
+
+        return None, None
+
+    def _extract_assistant_fields(
+        self,
+        *,
+        raw_response: Any,
+        result: Any,
+    ) -> tuple[Optional[str], Optional[str]]:
+        for candidate in (raw_response, result):
+            content, reasoning = self._extract_assistant_fields_from_candidate(candidate)
+            if content is not None or reasoning is not None:
+                return content, reasoning
+        return None, None
+
     def clear_traces(self) -> None:
         with self._trace_lock:
             self._traces.clear()
@@ -124,13 +246,18 @@ class TracingLMWorker(LMWorker):
             error_traceback=error_traceback,
         )
 
+        assistant_content, assistant_reasoning = self._extract_assistant_fields(
+            raw_response=raw_response,
+            result=result,
+        )
         trace = WorkerTrace(
             payload_class=payload.__class__.__name__,
             augment_type=payload.augment_type.name,
             payload_id=payload.id,
             payload_dict=copy.deepcopy(payload_dict),
             prompt=prompt,
-            raw_response=copy.deepcopy(raw_response),
+            assistant_content=assistant_content,
+            assistant_reasoning=assistant_reasoning,
             error=None if error is None else f"{error.__class__.__name__}: {error}",
             error_traceback=error_traceback,
         )
@@ -167,20 +294,87 @@ class CoachingDebugRunner:
         self.manager = CoachingManager(worker)
         self.poll_interval_s = poll_interval_s
 
+    def _collect_case_nodes(self, terminal_node: TerminalNode) -> Dict[int, TerminalNode]:
+        nodes: Dict[int, TerminalNode] = {}
+        current: Optional[TerminalNode] = terminal_node
+        while current is not None:
+            nodes[current.get_id()] = current
+
+            parent_situation = current.get_parent()
+            parent = parent_situation.get_parent() if parent_situation is not None else None
+            if not isinstance(parent, (AgentNode, CommanderNode)):
+                break
+            current = parent
+        return nodes
+
+    def _apply_initial_node_coaching(self, case: CoachingDebugCase) -> None:
+        if len(case.initial_node_coaching) == 0:
+            return
+
+        available_nodes = self._collect_case_nodes(case.terminal_node)
+        for state in case.initial_node_coaching:
+            node = available_nodes.get(state.node_id)
+            if node is None:
+                known_ids = ", ".join(str(node_id) for node_id in sorted(available_nodes.keys()))
+                raise ValueError(
+                    (
+                        f"Debug coaching state targets unknown node_id={state.node_id}. "
+                        f"Available nodes from terminal ancestry: [{known_ids}]"
+                    )
+                )
+
+            if state.created_by_coaching is not None:
+                node.mark_created_by_coaching(state.created_by_coaching)
+            for diagnostic_type in state.diagnostic_types:
+                node.mark_diagnosed_as_faulty(diagnostic_type)
+            if state.trajectory_diagnostic_applied:
+                node.mark_trajectory_diagnostic_applied()
+
+    def _normalize_requests_after_initial_coaching(
+        self,
+        requests: List[CoachingRequest],
+    ) -> List[CoachingRequest]:
+        if len(requests) == 0:
+            return requests
+
+        for request in requests:
+            if len(request.steps) == 0:
+                continue
+            boundary_idx: Optional[int] = None
+            for idx, step in enumerate(request.steps):
+                if step.in_current_stage and step.node.has_trajectory_diagnostic_applied():
+                    boundary_idx = idx
+
+            if boundary_idx is not None:
+                for idx, step in enumerate(request.steps):
+                    if idx <= boundary_idx and step.in_current_stage:
+                        step.in_current_stage = False
+                        step.diagnosable = False
+                    else:
+                        step.diagnosable = step.in_current_stage
+            request.traj_id = [
+                step.node.get_id()
+                for step in request.steps
+                if step.diagnosable and step.in_current_stage
+            ]
+        return requests
+
     def build_requests(self, case: CoachingDebugCase) -> List[CoachingRequest]:
         self.manager.set_descriptions(case.descriptions, case.tools)
+        self._apply_initial_node_coaching(case)
         if case.format_entrypoint:
             return self.manager.router.build_format_requests(case.terminal_node)
 
         if case.terminal_event is None:
             raise ValueError("A non-format debug case must define terminal_event")
 
-        return self.manager.router.build_requests(
+        requests = self.manager.router.build_requests(
             case.terminal_node,
             case.terminal_event,
             status_dict=case.status_dict,
             error_descriptions=case.error_descriptions,
         )
+        return self._normalize_requests_after_initial_coaching(requests)
 
     def run_case(
         self,

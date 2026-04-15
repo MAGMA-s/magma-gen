@@ -67,35 +67,36 @@ class SuboptimalCoaching(BaseCoach):
             if error_type is None and isinstance(request.terminal_node, CommanderNode):
                 raise RuntimeError("NO CORRECT DICT FOUND")
 
-            current_stage_steps = self._get_current_stage_steps(request)
+            stage_steps = self._get_diagnosable_steps(request)
             step_index = int(error_step) - 1
-            if step_index < 0 or step_index >= len(current_stage_steps):
+            if step_index < 0 or step_index >= len(stage_steps):
                 raise RuntimeError("STEP TOO HIGH")
 
-            target_step = current_stage_steps[step_index]
+            target_step = stage_steps[step_index]
             if isinstance(request.terminal_node, AgentNode):
                 if error_type == "MEMORY":
                     raise RuntimeError("Trying to optimize memory in a Single Agent Node")
                 node = target_step.node
                 situation_mem = str(request.steps[0].memory)
             else:
-                if error_type == "MEMORY":
-                    if step_index + 1 >= len(current_stage_steps):
-                        raise RuntimeError("No memorizer node available for the selected step")
-                    memorizer_node = current_stage_steps[step_index + 1].node.get_parent().get_parent() #type: ignore
-                    if not isinstance(memorizer_node, MemorizerNode):
-                        raise RuntimeError("Unable to recover memorizer node for suboptimal correction")
-                    node = memorizer_node
-                else:
-                    node = target_step.node
+                raise NotImplementedError("Dual AGent is not supported anymore for CORL")
+                # if error_type == "MEMORY":
+                #     if step_index + 1 >= len(stage_steps):
+                #         raise RuntimeError("No memorizer node available for the selected step")
+                #     memorizer_node = current_stage_steps[step_index + 1].node.get_parent().get_parent() #type: ignore
+                #     if not isinstance(memorizer_node, MemorizerNode):
+                #         raise RuntimeError("Unable to recover memorizer node for suboptimal correction")
+                #     node = memorizer_node
+                # else:
+                #     node = target_step.node
 
-                if not isinstance(node, (CommanderNode, MemorizerNode)):
-                    raise RuntimeError("Unexpected target node for dual-agent suboptimal coaching")
-                situation_mem = node.get_situation().memory_to_memorizer_format()
+                # if not isinstance(node, (CommanderNode, MemorizerNode)):
+                #     raise RuntimeError("Unexpected target node for dual-agent suboptimal coaching")
+                # situation_mem = node.get_situation().memory_to_memorizer_format()
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
             self.fixed_node = None
-            self.shared_state.add_fixed_answer(FixedAnswer(request.target_node, traj_solved=1))
+            self.shared_state.add_fixed_answer(FixedAnswer(request.target_node, traj_solved=1,coaching_type="none"))
             return
 
         payload = SubOptimalFixPayload(

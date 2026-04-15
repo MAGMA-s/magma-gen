@@ -162,6 +162,9 @@ class BaseCoach():
                 constraints.append(stage_description["instruction"])
         return constraints
 
+    def _get_diagnosable_steps(self, request: CoachingRequest) -> List[TrajectoryStep]:
+        return [step for step in request.steps if step.diagnosable]
+    
     def _get_current_stage_steps(self, request: CoachingRequest) -> List[TrajectoryStep]:
         return [step for step in request.steps if step.in_current_stage]
 

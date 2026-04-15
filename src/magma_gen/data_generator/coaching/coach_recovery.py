@@ -115,8 +115,8 @@ class RecoveryCoaching(BaseCoach):
         list_messages: List[Dict[str, Any]],
         request: CoachingRequest,
     ) -> tuple[RecoveryTarget, str]:
-        current_stage_steps = self._get_current_stage_steps(request)
-        fallback_step = current_stage_steps[-1]
+        stage_steps = self._get_diagnosable_steps(request)
+        fallback_step = stage_steps[-1]
 
         try:
             out_dict = json.loads(list_messages[-1]["content"])
@@ -125,9 +125,9 @@ class RecoveryCoaching(BaseCoach):
             if problem_type not in {"DECISION_ERROR", "PLANNING_ERROR", "RECOVERY_ERROR"}:
                 raise RuntimeError(f"Unsupported recovery problem type '{problem_type}'")
             step_index = root_cause_step - 1
-            if step_index < 0 or step_index >= len(current_stage_steps):
+            if step_index < 0 or step_index >= len(stage_steps):
                 raise RuntimeError("Recovery diagnosis selected an out-of-range step")
-            target_node = current_stage_steps[step_index].node
+            target_node = stage_steps[step_index].node
             if not isinstance(target_node, (AgentNode, CommanderNode)):
                 raise RuntimeError("Recovery diagnosis selected an unsupported node type")
             return target_node, problem_type

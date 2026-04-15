@@ -581,7 +581,6 @@ def double_planner_error_then_inform() -> CoachingDebugCase:
 
 def injection_error_failure() -> CoachingDebugCase:
     # Injection error followed by a failure (NO ACTION)
-    # Must normally trigger an injection failure.
     root = CompleteSituationNode(_make_situation("Take one red cube."))
 
     _, after_fetch = _append_step(
