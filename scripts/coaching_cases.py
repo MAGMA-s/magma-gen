@@ -21,7 +21,6 @@ from magma_gen.data_generator.data_graph.single_agent_node import (
     CompleteSituationNode,
 )
 
-
 # -----------------------------------------------------------------------------
 # HOW TO EDIT THIS FILE
 # -----------------------------------------------------------------------------
@@ -348,7 +347,7 @@ def suboptimal_fetch_take_take_put() -> CoachingDebugCase:
         say="Let me check the remaining cubes.",
         action={"name": "fetch_objects_state", "arguments": {}},
         summary=_make_summary(ToolErrorFlag.NONE, result=True),
-        next_query="The red cube is visible on the table.",
+        next_query={"infos": "The red cube is visible on the table."},
     )
     if after_fetch is None:
         raise RuntimeError("after_fetch should exist in suboptimal_fetch_take_take_put")

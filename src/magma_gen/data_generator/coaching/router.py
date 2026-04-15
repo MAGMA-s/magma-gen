@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 import logging
 
 from magma_core.base.data_structures import ToolErrorFlag
-from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
+from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
-from magma_gen.data_generator.data_graph.node import Node, RunningNode
+from magma_gen.data_generator.data_graph.node import Node
 
 from .coach_structure import (
     CoachingRequest,
@@ -14,7 +15,23 @@ from .coach_structure import (
     RepairFocus,
     TrajectoryStep,
     is_trajectory_diagnostic_focus,
+    resolve_coach_name,
 )
+
+@dataclass
+class RoutingContext:
+    terminal_node: Union[CommanderNode, AgentNode]
+    terminal_event: CoachingTerminalEvent
+    stage_id: int
+    steps: List[TrajectoryStep]
+    diagnosable_steps: List[TrajectoryStep]
+    status_dict: Optional[Dict]
+    error_descriptions: List[str]
+
+    @property
+    def traj_id(self) -> List[int]:
+        return [step.node.get_id() for step in self.diagnosable_steps if step.in_current_stage]
+
 
 class CoachingRouter:
     def __init__(self) -> None:
@@ -31,74 +48,32 @@ class CoachingRouter:
         status_dict: Optional[Dict],
         error_descriptions: Optional[List[str]] = None,
     ) -> List[CoachingRequest]:
-        stage_id = terminal_node.get_stage_id()
-
-        ## Trajectory Building and safety
-
-        if self._is_composite_stage(stage_id):
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because composite stages are not supported yet",
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
-
-        steps = self._extract_steps(terminal_node)
-        if steps is None or len(steps) == 0:
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because no eligible trajectory could be extracted",
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
-
-        if not self._is_single_tool_trajectory(steps):
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because trajectory is not strictly single-tool",
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
-
-        steps = self._get_diagnosable_steps(steps)
-        if len(steps) == 0:
-            self.logger.info(
-                (
-                    "Skipping coaching request for node=%d stage=%d because the remaining current-stage "
-                    "trajectory is empty after applying previous diagnostic boundaries"
-                ),
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
         
-        ## Determining the request type
+        context = self._build_routing_context(
+            terminal_node=terminal_node,
+            terminal_event=terminal_event,
+            status_dict=status_dict,
+            error_descriptions=error_descriptions,
+        )
+        if context is None:
+            return []
 
         requests: List[CoachingRequest] = []
-        sanitized_errors = [
-            desc.strip() for desc in (error_descriptions or []) if desc and desc.strip()
-        ]
-        traj_id = self._build_request_traj_id(steps)
-        for focus, target_node in self._select_candidates(steps, terminal_event):
-            if not self._should_keep_request_candidate(
-                terminal_node=terminal_node,
-                diagnosable_steps=steps,
-                terminal_event=terminal_event,
-                focus=focus
-            ):
+        for focus, target_node in self._select_candidates(context):
+            if not self._allows_candidate(context, focus):
                 continue
 
             requests.append(
                 CoachingRequest(
                     focus=focus,
-                    terminal_event=terminal_event,
-                    terminal_node=terminal_node,
+                    terminal_event=context.terminal_event,
+                    terminal_node=context.terminal_node,
                     target_node=target_node,
-                    stage_id=stage_id,
-                    traj_id=traj_id,
-                    steps=steps,
-                    status_dict=status_dict,
-                    error_descriptions=sanitized_errors,
+                    stage_id=context.stage_id,
+                    traj_id=context.traj_id,
+                    steps=context.steps,
+                    status_dict=context.status_dict,
+                    error_descriptions=context.error_descriptions,
                 )
             )
 
@@ -109,11 +84,22 @@ class CoachingRouter:
         terminal_node: Union[CommanderNode, AgentNode],
     ) -> List[CoachingRequest]:
         stage_id = terminal_node.get_stage_id()
-
         invalid_answer = terminal_node.get_data().get("bad_answer")
         if invalid_answer is None:
             self.logger.info(
                 "Skipping format coaching request for node=%d stage=%d because no malformed answer was found",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return []
+
+        traj_id = self._build_format_traj_id(terminal_node)
+        if terminal_node.is_generated_by_coaching() and len(traj_id) <= 1:
+            self.logger.info(
+                (
+                    "Skipping format coaching request for node=%d stage=%d because the malformed terminal "
+                    "node already comes from coaching and no earlier same-stage step remains"
+                ),
                 terminal_node.get_id(),
                 stage_id,
             )
@@ -126,7 +112,7 @@ class CoachingRouter:
                 terminal_node=terminal_node,
                 target_node=terminal_node,
                 stage_id=stage_id,
-                traj_id=[terminal_node.get_id()],
+                traj_id=traj_id,
                 steps=[],
                 status_dict=None,
                 error_descriptions=[],
@@ -143,6 +129,64 @@ class CoachingRouter:
             return {}
         return stages_description[stage_id]
 
+    def _build_routing_context(
+        self,
+        terminal_node: Union[CommanderNode, AgentNode],
+        terminal_event: CoachingTerminalEvent,
+        status_dict: Optional[Dict],
+        error_descriptions: Optional[List[str]],
+    ) -> Optional[RoutingContext]:
+        stage_id = terminal_node.get_stage_id()
+        if self._is_composite_stage(stage_id):
+            self.logger.info(
+                "Skipping coaching request for node=%d stage=%d because composite stages are not supported yet",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return None
+
+        steps = self._extract_steps(terminal_node)
+        if steps is None or len(steps) == 0:
+            self.logger.info(
+                "Skipping coaching request for node=%d stage=%d because no eligible trajectory could be extracted",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return None
+
+        if not self._is_single_tool_trajectory(steps):
+            self.logger.info(
+                "Skipping coaching request for node=%d stage=%d because trajectory is not strictly single-tool",
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return None
+
+        diagnosable_steps = [step for step in steps if step.diagnosable]
+        if len(diagnosable_steps) == 0:
+            self.logger.info(
+                (
+                    "Skipping coaching request for node=%d stage=%d because the remaining current-stage "
+                    "trajectory is empty after applying previous diagnostic boundaries"
+                ),
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return None
+
+        sanitized_errors = [
+            desc.strip() for desc in (error_descriptions or []) if desc and desc.strip()
+        ]
+        return RoutingContext(
+            terminal_node=terminal_node,
+            terminal_event=terminal_event,
+            stage_id=stage_id,
+            steps=steps,
+            diagnosable_steps=diagnosable_steps,
+            status_dict=status_dict,
+            error_descriptions=sanitized_errors,
+        )
+
     def _is_linked_to_prev(self, stage_id: int) -> bool:
         return self._get_stage_description(stage_id).get("linked_to_prev", False)
 
@@ -150,94 +194,21 @@ class CoachingRouter:
         self,
         terminal_node: Union[CommanderNode, AgentNode],
     ) -> Optional[List[TrajectoryStep]]:
-        # stages_description = self._current_task_description.get("stages_description", [])
         if isinstance(terminal_node, CommanderNode):
             return self._extract_commander_steps(terminal_node)
         return self._extract_agent_steps(terminal_node)
 
-    def _get_diagnosable_steps(self, steps: List[TrajectoryStep]) -> List[TrajectoryStep]:
-        return [step for step in steps if step.diagnosable]
-
-    def _build_request_traj_id(self, steps: List[TrajectoryStep]) -> List[int]:
-        return [step.node.get_id() for step in steps if step.in_current_stage]
-
-    def _compute_effective_traj_size_from_nodes(self, traj_nodes: List[RunningNode]) -> int:
-        if len(traj_nodes) == 0:
-            return 0
-
-        boundary_idx: Optional[int] = None
-        for idx, node in enumerate(traj_nodes):
-            if node.has_trajectory_diagnostic_applied():
-                boundary_idx = idx
-
-        if boundary_idx is None:
-            return len(traj_nodes)
-        return len(traj_nodes[boundary_idx + 1 :])
-
-    def _should_keep_request_candidate(
-        self,
-        *,
-        terminal_node: Union[CommanderNode, AgentNode],
-        diagnosable_steps: List[TrajectoryStep],
-        terminal_event: CoachingTerminalEvent,
-        focus: RepairFocus
-    ) -> bool:
-        diagnosable_nb = len(diagnosable_steps)
-        if diagnosable_nb <= 1:
-            # Terminal node already coached
-            if terminal_node.is_generated_by_coaching():
-                self.logger.info(
-                    (
-                        "Skipping coaching request for node=%d stage=%d because the terminal node already "
-                        "comes from coaching and only %d effective step remains"
-                    ),
-                    terminal_node.get_id(),
-                    terminal_node.get_stage_id(),
-                    diagnosable_nb,
-                )
-                return False
-            
-            # Want to do a diagnostic on a 1-lenght trajectory
-            if is_trajectory_diagnostic_focus(terminal_event, focus):
-                self.logger.info(
-                    (
-                        "Skipping coaching request for node=%d stage=%d because a previous trajectory "
-                        "diagnostic already consumed the prefix and only %d diagnosticable step remains"
-                    ),
-                    terminal_node.get_id(),
-                    terminal_node.get_stage_id(),
-                    diagnosable_nb,
-                )
-                return False
-
-        # Safety guard
-        if not self._is_supported(terminal_event, focus):
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because event=%s focus=%s is not yet supported",
-                terminal_node.get_id(),
-                terminal_node.get_stage_id(),
-                terminal_event.value,
-                focus.value,
-            )
-            return False
-
-        return True
-    
-    ## Extract TrajectorySteps
-
     # The goal is to extract the trajectory from the last user instruction.
-    # Meaning that we can sometimes goes up on multiple stage to get all informations.
-    # Ideally we should be able to retrieve more 
-    # (exemple: user ask x but agent ask for y to do x , user answer and agent start later )
-    # (exemple : Interruption)
+    # Meaning that we can sometimes go up on multiple stages to recover the
+    # full interaction slice that led to the current terminal node.
 
     def _extract_agent_steps(
         self,
         terminal_node: AgentNode
     ) -> Optional[List[TrajectoryStep]]:
         steps: List[TrajectoryStep] = []
-        diagnosable = True
         current_stage = True
+        diagnosable = True
         current: Optional[AgentNode] = terminal_node
         while current is not None:
             situ_parent = current.get_parent()
@@ -247,7 +218,7 @@ class CoachingRouter:
             
             if current.has_trajectory_diagnostic_applied():
                 diagnosable = False
-            
+
             steps.insert(
                 0,
                 TrajectoryStep(
@@ -257,7 +228,7 @@ class CoachingRouter:
                     memory=situ_parent.get_situation().memory.copy(),
                     memory_update=None,
                     diagnosable=diagnosable,
-                    in_current_stage=current_stage
+                    in_current_stage=current_stage,
                 ),
             )
 
@@ -268,8 +239,8 @@ class CoachingRouter:
             if parent.stage_end != 0:
                 if not self._is_linked_to_prev(current.get_stage_id()):
                     break
-                diagnosable = False
                 current_stage = False
+                diagnosable = False
             current = parent
 
         return steps
@@ -278,66 +249,75 @@ class CoachingRouter:
         self,
         terminal_node: CommanderNode
     ) -> Optional[List[TrajectoryStep]]:
-        steps: List[TrajectoryStep] = []
-        cur_stage = True
+        # The dual-agent reinjection runtime is still intentionally disabled.
         raise NotImplementedError()
-        current: Optional[CommanderNode] = terminal_node
-        while current is not None:
-            situ_parent = current.get_parent()
-            if current.step_summary is None:
-                return None
-            
-            memorizer_parent = situ_parent.get_parent()
-            steps.insert(
-                0,
-                TrajectoryStep(
-                    node=current,
-                    query=situ_parent.get_situation().instruction.content,
-                    answer=current.get_data(),
-                    memory_update=memorizer_parent.get_data() if memorizer_parent is not None else None,
-                    memory=situ_parent.get_situation().memory.copy(),
-                    in_current_stage=cur_stage,
-                ),
-            )
 
+    def _build_format_traj_id(
+        self,
+        terminal_node: Union[CommanderNode, AgentNode],
+    ) -> List[int]:
+        if isinstance(terminal_node, CommanderNode):
+            return self._build_commander_format_traj_id(terminal_node)
+        return self._build_agent_format_traj_id(terminal_node)
+
+    def _build_agent_format_traj_id(
+        self,
+        terminal_node: AgentNode,
+    ) -> List[int]:
+        traj_id: List[int] = []
+        current: Optional[AgentNode] = terminal_node
+        stage_id = terminal_node.get_stage_id()
+        while current is not None and current.get_stage_id() == stage_id:
+            traj_id.insert(0, current.get_id())
+            parent_situation = current.get_parent()
+            parent = parent_situation.get_parent()
+            if parent is None:
+                break
+            current = parent
+        return traj_id if len(traj_id) > 0 else [terminal_node.get_id()]
+
+    def _build_commander_format_traj_id(
+        self,
+        terminal_node: CommanderNode,
+    ) -> List[int]:
+        traj_id: List[int] = []
+        current: Optional[CommanderNode] = terminal_node
+        stage_id = terminal_node.get_stage_id()
+        while current is not None and current.get_stage_id() == stage_id:
+            traj_id.insert(0, current.get_id())
+            situation_parent = current.get_parent()
+            memorizer_parent = situation_parent.get_parent()
             if memorizer_parent is None:
                 break
-
-            commander_parent = memorizer_parent.get_parent()
-            if commander_parent.stage_end != 0:
-                if not self._is_linked_to_prev(current.get_stage_id()):
-                    break
-                cur_stage = False
-            current = commander_parent
-
-        return steps
+            current = memorizer_parent.get_parent()
+        return traj_id if len(traj_id) > 0 else [terminal_node.get_id()]
 
     def _is_single_tool_trajectory(self, steps: List[TrajectoryStep]) -> bool:
         return all(step.get_step_summary().is_single_tool() for step in steps)
 
     def _select_candidates(
         self,
-        steps: List[TrajectoryStep],
-        terminal_event: CoachingTerminalEvent,
+        context: RoutingContext,
     ) -> List[Tuple[RepairFocus, Node]]:
         """
-        Build the ordered coaching candidates for the remaining current-stage
-        suffix. Candidate selection stays here so the rest of the router can
-        apply a single centralized policy on top of it.
+        Build the ordered coaching candidates for the remaining diagnosable
+        suffix. All generic gating happens afterwards in a single pass so the
+        selection order remains easy to read here.
         """
+        steps = context.diagnosable_steps
+        terminal_event = context.terminal_event
         if len(steps) == 0:
             return []
 
         terminal_step = steps[-1]
-        stage_description = self._get_stage_description(terminal_step.node.get_stage_id())
+        stage_description = self._get_stage_description(context.stage_id)
 
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
-            # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
         
         planner_focus, planner_target = self._get_planner_error_focus(steps, terminal_event)
         if planner_focus is not None and planner_target is not None:
-            return [(planner_focus, planner_target)] # Est-ce qu'une fois corrigé on fait la suite quand meme?
+            return [(planner_focus, planner_target)]
         
         if terminal_event == CoachingTerminalEvent.FAILURE and len(steps) == 1:
             if terminal_step.get_step_summary().get_single_error_flag() == ToolErrorFlag.BAD_CALL:
@@ -355,16 +335,60 @@ class CoachingRouter:
             return [(injection_focus, injection_target)]
 
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
-            return [] # We do not do generic divergence on exceeded without any detected error.
+            return []
 
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
+
+    def _allows_candidate(
+        self,
+        context: RoutingContext,
+        focus: RepairFocus,
+    ) -> bool:
+        if resolve_coach_name(context.terminal_event, focus) is None:
+            self.logger.info(
+                "Skipping coaching request for node=%d stage=%d because event=%s focus=%s is not yet supported",
+                context.terminal_node.get_id(),
+                context.stage_id,
+                context.terminal_event.value,
+                focus.value,
+            )
+            return False
+
+        effective_size = len(context.diagnosable_steps)
+        if effective_size <= 1 and context.terminal_node.is_generated_by_coaching():
+            self.logger.info(
+                (
+                    "Skipping coaching request for node=%d stage=%d because the terminal node already "
+                    "comes from coaching and only %d effective step remains"
+                ),
+                context.terminal_node.get_id(),
+                context.stage_id,
+                effective_size,
+            )
+            return False
+
+        if (effective_size <= 1
+            and is_trajectory_diagnostic_focus(context.terminal_event, focus)
+        ):
+            self.logger.info(
+                (
+                    "Skipping coaching request for node=%d stage=%d because a previous trajectory "
+                    "diagnostic already consumed the prefix and only %d diagnosable step remains"
+                ),
+                context.terminal_node.get_id(),
+                context.stage_id,
+                effective_size,
+            )
+            return False
+
+        return True
 
     def _get_bad_call_focus(
         self,
         current_stage_steps: List[TrajectoryStep],
         terminal_event: CoachingTerminalEvent,
-    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
-        error_node, recovery_node = self._get_immediate_bad_call_target(current_stage_steps)
+    ) -> Tuple[Optional[RepairFocus], Optional[Node]]:
+        error_node, _ = self._get_immediate_bad_call_target(current_stage_steps)
 
         if error_node is not None:
             if terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
@@ -376,9 +400,9 @@ class CoachingRouter:
     def _get_immediate_bad_call_target(
         self,
         current_stage_steps: List[TrajectoryStep],
-    ) -> Tuple[Optional[RunningNode], Optional[RunningNode]]:
-        error_step = None
-        recover_step = None
+    ) -> Tuple[Optional[Node], Optional[Node]]:
+        error_step: Optional[Node] = None
+        recover_step: Optional[Node] = None
         next_loop_break = False
         for step in current_stage_steps:
             step_flag = step.get_step_summary().get_single_error_flag()
@@ -397,7 +421,7 @@ class CoachingRouter:
         self,
         current_stage_steps: List[TrajectoryStep],
         terminal_event: CoachingTerminalEvent,
-    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
+    ) -> Tuple[Optional[RepairFocus], Optional[Node]]:
         if terminal_event not in {
             CoachingTerminalEvent.FAILURE,
             CoachingTerminalEvent.NO_ACTION,
@@ -405,7 +429,7 @@ class CoachingRouter:
         }:
             return None, None
 
-        first_planner_error: Optional[RunningNode] = None
+        first_planner_error: Optional[Node] = None
         previous_was_planner_error = False
 
         for step in current_stage_steps:
@@ -427,37 +451,10 @@ class CoachingRouter:
     def _get_injection_focus(
         self,
         current_stage_steps: List[TrajectoryStep],
-    ) -> Tuple[Optional[RepairFocus], Optional[RunningNode]]:
+    ) -> Tuple[Optional[RepairFocus], Optional[Node]]:
         
         for step in current_stage_steps:
             if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.INJECTION_ERROR:
                 return RepairFocus.INJECTION_DIVERGENCE, current_stage_steps[-1].node
 
         return None, None
-
-    def _is_supported(
-        self,
-        terminal_event: CoachingTerminalEvent,
-        focus: RepairFocus,
-    ) -> bool:
-        if terminal_event == CoachingTerminalEvent.FORMAT_ERROR:
-            return focus == RepairFocus.FORMAT_FIX
-
-        if focus in {
-            RepairFocus.INJECTION_DIVERGENCE,
-            RepairFocus.RECOVER_PLANNER_ERROR,
-            RepairFocus.INFORM_PLANNER_ERROR,
-        }:
-            return terminal_event in {
-                CoachingTerminalEvent.FAILURE,
-                CoachingTerminalEvent.NO_ACTION,
-                CoachingTerminalEvent.EXCEEDED,
-            }
-        
-        if terminal_event == CoachingTerminalEvent.EXCEEDED:
-            return focus in {
-                RepairFocus.BAD_CALL_FIX,
-                RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
-            }
-
-        return True

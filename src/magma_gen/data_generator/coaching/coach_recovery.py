@@ -12,7 +12,7 @@ from magma_core.protocol.payload.recover_coaching import (
     RecoveryDiagnosticPayload,
     RecoveryFixPayload,
 )
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
+from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
@@ -40,7 +40,6 @@ class RecoveryCoaching(BaseCoach):
         request: CoachingRequest,
         goal_description: str,
         tools: List[Dict[str, Any]],
-        stages_description: List[Dict[str, Any]],
     ) -> bool:
         if request.terminal_event not in {
             CoachingTerminalEvent.FAILURE,
@@ -59,8 +58,7 @@ class RecoveryCoaching(BaseCoach):
         if not isinstance(request.target_node, (AgentNode, CommanderNode)):
             raise RuntimeError("Recovery coaching expects an agent or commander target")
 
-        target_step = self._find_running_step(request, request.target_node.get_id())
-        if target_step is None:
+        if self._find_running_step(request, request.target_node.get_id()) is None:
             raise RuntimeError("Unable to recover target step for recovery coaching")
 
         stage_description = self._enrich_stage_description(
@@ -75,7 +73,7 @@ class RecoveryCoaching(BaseCoach):
                 task_description=stage_description,
                 instruction=request.steps[0].query,
                 memory=request.steps[0].memory,
-                trajectory=self._get_interaction_history(request),
+                trajectory=self._build_action_trajectory(request),
                 id=0,
             )
             callback = self._on_injection_diagnostic
@@ -178,7 +176,7 @@ class RecoveryCoaching(BaseCoach):
         if self.current_payload is None:
             raise RuntimeError("Getting a recovery diagnostic but current payload is None")
 
-        request = self.shared_state.get_sended_view()
+        request = self.shared_state.get_active_request()
         fixed_node, problem_type = self._get_injection_target_step(list_messages, request)
         self.fixed_node = fixed_node
         payload = RecoveryFixPayload(
@@ -228,8 +226,12 @@ class RecoveryCoaching(BaseCoach):
         anchor: ReinjectionAnchor,
         send_to_execution: bool,
     ) -> None:
-        request = self.shared_state.get_sended_view()
-        parsed_answer = self._parse_corrected_answer(raw_output, require_action=require_action)
+        request = self.shared_state.get_active_request()
+        parsed_answer = self._parse_json_answer(
+            raw_output,
+            require_action_key=require_action,
+            require_non_empty_action=require_action,
+        )
         if parsed_answer is None:
             self.logger.warning(
                 "Recovery coaching of node %d failed because the corrected answer is invalid for focus=%s",
@@ -240,17 +242,6 @@ class RecoveryCoaching(BaseCoach):
             self.shared_state.force_stop_coaching()
             return
 
-        to_remove: List[CoachingRequest] = []
-        waitings = self.shared_state.get_waiting_ids_view()
-        for waiting in waitings:
-            if (
-                waiting.terminal_node.get_id() == request.terminal_node.get_id()
-                and waiting.target_node.get_id() == request.target_node.get_id()
-                and waiting.focus == request.focus
-                and waiting.terminal_event == request.terminal_event
-            ):
-                to_remove.append(waiting)
-
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
         status_dict: Optional[Dict[str, Any]] = None
         if anchor == ReinjectionAnchor.RECOVERY_NODE:
@@ -260,15 +251,6 @@ class RecoveryCoaching(BaseCoach):
                 )
             status_dict = copy.deepcopy(self.recovery_status_dict)
 
-        self.logger.info(
-            "Completed recovery coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
-            fixed_node.get_id(),
-            request.stage_id,
-            request.focus.value,
-            len(to_remove) + 1,
-            len(to_remove),
-            len(waitings),
-        )
         self._reset_recovery_state()
         main = NodeInjection(
             answer=parsed_answer,
@@ -276,26 +258,26 @@ class RecoveryCoaching(BaseCoach):
             status_dict=status_dict,
             send_to_execution=send_to_execution,
         )
-
-        self.shared_state.add_fixed_answer(
-            FixedAnswer(
-                fixed_node=fixed_node,
-                traj_solved=len(to_remove) + 1,
-                main=main,
-                coaching_type=request.coaching_type,
-                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
-            ),
-            to_remove,
+        waiting_before, pruned_waiting = self._complete_request(
+            request,
+            fixed_node=fixed_node,
+            main=main,
         )
-        self.historic.append(request.terminal_node.get_id())
+        self.logger.info(
+            "Completed recovery coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
+            fixed_node.get_id(),
+            request.stage_id,
+            request.focus.value,
+            pruned_waiting + 1,
+            pruned_waiting,
+            waiting_before,
+        )
 
     def _get_recovery_status(self, request: CoachingRequest) -> Dict[str, Any]:
         current_stage_steps = self._get_current_stage_steps(request)
-        target_found = False
         for idx, step in enumerate(current_stage_steps):
             if step.node.get_id() != request.target_node.get_id():
                 continue
-            target_found = True
             if idx + 1 < len(current_stage_steps):
                 try:
                     status_dict = json.loads(current_stage_steps[idx + 1].query)
@@ -310,49 +292,10 @@ class RecoveryCoaching(BaseCoach):
                 return status_dict
             break
 
-        if target_found and request.status_dict is not None:
+        if request.status_dict is not None:
             return request.status_dict
 
         raise RuntimeError("Unable to recover the status dict for the selected recovery request")
-
-    def _parse_corrected_answer(
-        self,
-        raw_output: str,
-        *,
-        require_action: bool,
-    ) -> Optional[Dict[str, Any]]:
-        try:
-            out_dict = json.loads(raw_output)
-        except Exception:
-            return None
-
-        think = out_dict.get("think")
-        say = out_dict.get("say")
-        if think is None or say is None:
-            return None
-
-        if "action" not in out_dict:
-            if require_action:
-                return None
-            action: Any = {}
-        else:
-            action = out_dict["action"]
-            if isinstance(action, list):
-                if len(action) == 0:
-                    action = {}
-                else:
-                    action = action[0]
-
-        if not isinstance(action, dict):
-            return None
-        if require_action and action == {}:
-            return None
-
-        return {
-            "think": think,
-            "say": say,
-            "action": action,
-        }
 
     def _reset_recovery_state(self) -> None:
         self.current_payload = None

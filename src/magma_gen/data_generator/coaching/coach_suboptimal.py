@@ -24,7 +24,6 @@ class SuboptimalCoaching(BaseCoach):
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.logger = logging.getLogger("COACHING.SUBOPTIMAL")
-        self.current_request_node_id: Optional[int] = None
         self.fixed_node: Optional[Union[AgentNode, CommanderNode, MemorizerNode]] = None
 
     def build_payload(self, request : CoachingRequest, task_description : str) -> bool:
@@ -42,18 +41,17 @@ class SuboptimalCoaching(BaseCoach):
             task_description=enriched_task_description,
             stage_instruction=request.steps[0].query,
             stage_memory=request.steps[0].memory,
-            trajectory=self._get_interaction_history(request),
+            trajectory=self._build_action_trajectory(request),
             dual_mode=isinstance(request.terminal_node, CommanderNode),
             id=0
         )
 
-        self.current_request_node_id = request.terminal_node.get_id()
         self.shared_state.submit(payload, callback=self._on_task_diagnostic)
         return True
     
     def _on_task_diagnostic(self, fut : Future):
         i, list_messages = fut.result()
-        request = self.shared_state.get_sended_view()
+        request = self.shared_state.get_active_request()
         if request.terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
             raise RuntimeError("A bad coaching request reached the suboptimal coach")
         try:
@@ -114,7 +112,7 @@ class SuboptimalCoaching(BaseCoach):
     
     def _on_correction(self, fut : Future):
         i, result = fut.result()
-        request = self.shared_state.get_sended_view()
+        request = self.shared_state.get_active_request()
 
         try:
             new_answer = extract_json_from_answer(result, "CORRECTED_ANSWER")
@@ -123,44 +121,20 @@ class SuboptimalCoaching(BaseCoach):
             self.logger.warning("Coaching of node %d fail : Failed to find the json answer in coaching proposal", self.fixed_node.get_id())
             return 
         
-        # print(coaching_trajectory.node.id, " -> CORRECTION")
-        
-        to_remove : List[CoachingRequest] = []
-        waitings = self.shared_state.get_waiting_ids_view()
-        for w in waitings:
-            if (
-                self.current_request_node_id is not None
-                and w.terminal_node.get_id() == self.current_request_node_id
-                and w.target_node.get_id() == request.target_node.get_id()
-                and w.focus == request.focus
-                and w.terminal_event == request.terminal_event
-            ):
-                to_remove.append(w)
-
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
+        waiting_before, pruned_waiting = self._complete_request(
+            request,
+            fixed_node=fixed_node,
+            main=NodeInjection(
+                answer=new_answer,
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+        )
         self.logger.info(
             "Completed suboptimal coaching for fixed_node=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
             fixed_node.get_id(),
-            len(to_remove) + 1,
-            len(to_remove),
-            len(waitings),
+            pruned_waiting + 1,
+            pruned_waiting,
+            waiting_before,
         )
         self.fixed_node = None
-
-        self.shared_state.add_fixed_answer(FixedAnswer(
-                fixed_node=fixed_node,
-                traj_solved=len(to_remove)+1, # +1 because we also remove the one we just did.
-                main=NodeInjection(
-                    answer=new_answer,
-                    anchor=ReinjectionAnchor.FIXED_NODE,
-                ),
-                coaching_type=request.coaching_type,
-                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
-            ),
-            to_remove
-        )
-
-        waitings = self.shared_state.get_waiting_ids_view()
-        
-        if self.current_request_node_id is not None:
-            self.historic.append(self.current_request_node_id)

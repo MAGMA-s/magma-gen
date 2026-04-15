@@ -42,11 +42,6 @@ class SingleNodeEndManager(BaseNodeEndManager):
             if not isinstance(answer.fixed_node, AgentNode):
                 raise RuntimeError(f"Coaching returned an unknow type {type(answer.fixed_node)}. Want only AgentNode.")
 
-            if answer.coaching_type is not None:
-                answer.fixed_node.mark_diagnosed_as_faulty(answer.coaching_type)
-                if answer.applies_trajectory_diagnostic:
-                    answer.fixed_node.mark_trajectory_diagnostic_applied()
-
             injections: List[NodeInjection] = []
             if answer.main is not None:
                 injections.append(answer.main)
@@ -56,6 +51,9 @@ class SingleNodeEndManager(BaseNodeEndManager):
             executed_nodes: List[AgentNode] = []
             new_fixed_node: Optional[AgentNode] = None
             skipped_injections = 0
+
+            if answer.applies_trajectory_diagnostic:
+                answer.fixed_node.mark_trajectory_diagnostic_applied()
 
             for injection_idx, injection in enumerate(injections):
                 if not self._is_valid_coaching_proposal(injection.answer):
@@ -75,8 +73,9 @@ class SingleNodeEndManager(BaseNodeEndManager):
                     injection=injection,
                     stage_id=stage_id,
                     new_fixed_node=new_fixed_node,
-                    coaching_type=self._resolve_created_coaching_type(answer),
+                    coaching_type=answer.coaching_type,
                 )
+
                 if created is None:
                     skipped_injections += 1
                     self.logger.warning(
@@ -148,6 +147,9 @@ class SingleNodeEndManager(BaseNodeEndManager):
     ) -> Optional[AgentNode]:
         if injection.anchor == ReinjectionAnchor.FIXED_NODE:
             parent_situation = fixed_node.get_parent()
+            # If it's a fixed node case, that's means we replace the older one
+            fixed_node.mark_diagnosed_as_faulty(coaching_type) 
+
         elif injection.anchor == ReinjectionAnchor.RECOVERY_NODE:
             if injection.status_dict is None:
                 raise RuntimeError("A recovery_node injection requires a status_dict")
@@ -157,6 +159,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 decrement_step=True,
                 attach_as_alternative=True,
             )
+
         elif injection.anchor == ReinjectionAnchor.RECOVERY_FIXED_NODE:
             if new_fixed_node is None:
                 return None
@@ -181,14 +184,10 @@ class SingleNodeEndManager(BaseNodeEndManager):
         )
         parent_situation.add_child(created)
         created.mark_created_by_coaching(coaching_type)
-        if injection.anchor == ReinjectionAnchor.FIXED_NODE:
-            created.inherit_trajectory_diagnostic_applied(fixed_node)
+        if injection.anchor == ReinjectionAnchor.FIXED_NODE and fixed_node.has_trajectory_diagnostic_applied():
+            # We do this to ensure that we mark the novel trajectory also as diagnosed (only if the fixed node was diagnosided)
+            created.mark_trajectory_diagnostic_applied()
         return created
-
-    def _resolve_created_coaching_type(self, answer: FixedAnswer) -> str:
-        if answer.coaching_type is not None:
-            return answer.coaching_type
-        return "legacy:reinjected"
 
     def _build_recovery_situation(
         self,

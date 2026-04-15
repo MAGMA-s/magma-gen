@@ -52,10 +52,10 @@ class NodeResult:
 
 @dataclass
 class NodeCoachingInfo:
-    type_coaching: Optional[str] = None
-    diagnosed_as_faulty: bool = False
-    diagnostic_types: List[str] = field(default_factory=list)
-    trajectory_diagnostic_applied: bool = False
+    type_coaching: Optional[str] = None # The coaching type used to create this node (None if not created by coach)
+    diagnosed_as_faulty: bool = False # True if corrected
+    diagnostic_types: List[str] = field(default_factory=list) # Coaching type that mark the node as faulty
+    trajectory_diagnostic_applied: bool = False # If a diagnostic has been used on this node
 
     def add_diagnostic_type(self, diagnostic_type: str) -> None:
         if diagnostic_type not in self.diagnostic_types:
@@ -141,10 +141,6 @@ class Node(ABC):
 
     def has_trajectory_diagnostic_applied(self) -> bool:
         return self.coaching.trajectory_diagnostic_applied
-
-    def inherit_trajectory_diagnostic_applied(self, source: "Node") -> None:
-        if source.has_trajectory_diagnostic_applied():
-            self.mark_trajectory_diagnostic_applied()
         
 class RunningNode(Node):
     id : int

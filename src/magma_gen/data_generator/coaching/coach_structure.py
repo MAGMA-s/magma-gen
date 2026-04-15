@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from magma_gen.data_generator.data_graph.node import Node, RunningNode
 from ..data_graph import StepStatusSummary
@@ -24,12 +24,59 @@ class RepairFocus(Enum):
     MISSING_ACTION_FIX = "missing_action_fix"
     FORMAT_FIX = "format_fix"
 
+CoachName = Literal["bad_call", "failure", "format", "recovery", "suboptimal"]
+
+# Single source of truth for the coaching dispatch table.
+# The router uses it to decide whether a candidate is actually supported, and
+# the manager uses the same mapping to dispatch the request to the right coach.
+SUPPORTED_COACHING_ROUTES: dict[tuple["CoachingTerminalEvent", "RepairFocus"], CoachName] = {
+    (CoachingTerminalEvent.FORMAT_ERROR, RepairFocus.FORMAT_FIX): "format",
+    (CoachingTerminalEvent.FINISH_SUBOPTIMAL, RepairFocus.GENERIC_DIVERGENCE): "suboptimal",
+    (CoachingTerminalEvent.FINISH_SUBOPTIMAL, RepairFocus.BAD_CALL_FIX): "bad_call",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.BAD_CALL_FIX): "bad_call",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.BAD_CALL_FIX_WITH_RECOVERY): "bad_call",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.GENERIC_DIVERGENCE): "failure",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.TEXT_ONLY_REWRITE): "failure",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.INJECTION_DIVERGENCE): "recovery",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.RECOVER_PLANNER_ERROR): "recovery",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.INFORM_PLANNER_ERROR): "recovery",
+    (CoachingTerminalEvent.NO_ACTION, RepairFocus.MISSING_ACTION_FIX): "failure",
+    (CoachingTerminalEvent.NO_ACTION, RepairFocus.BAD_CALL_FIX_WITH_RECOVERY): "bad_call",
+    (CoachingTerminalEvent.NO_ACTION, RepairFocus.INJECTION_DIVERGENCE): "recovery",
+    (CoachingTerminalEvent.NO_ACTION, RepairFocus.RECOVER_PLANNER_ERROR): "recovery",
+    (CoachingTerminalEvent.NO_ACTION, RepairFocus.INFORM_PLANNER_ERROR): "recovery",
+    (CoachingTerminalEvent.EXCEEDED, RepairFocus.BAD_CALL_FIX): "bad_call",
+    (CoachingTerminalEvent.EXCEEDED, RepairFocus.BAD_CALL_FIX_WITH_RECOVERY): "bad_call",
+    (CoachingTerminalEvent.EXCEEDED, RepairFocus.INJECTION_DIVERGENCE): "recovery",
+    (CoachingTerminalEvent.EXCEEDED, RepairFocus.RECOVER_PLANNER_ERROR): "recovery",
+    (CoachingTerminalEvent.EXCEEDED, RepairFocus.INFORM_PLANNER_ERROR): "recovery",
+}
+
 
 def build_coaching_type(
     terminal_event: CoachingTerminalEvent,
     focus: RepairFocus,
 ) -> str:
     return f"{terminal_event.value}:{focus.value}"
+
+
+def resolve_coach_name(
+    terminal_event: CoachingTerminalEvent,
+    focus: RepairFocus,
+) -> Optional[CoachName]:
+    return SUPPORTED_COACHING_ROUTES.get((terminal_event, focus))
+
+
+def require_coach_name(
+    terminal_event: CoachingTerminalEvent,
+    focus: RepairFocus,
+) -> CoachName:
+    coach_name = resolve_coach_name(terminal_event, focus)
+    if coach_name is None:
+        raise RuntimeError(
+            f"No coach associated with terminal_event={terminal_event.value} focus={focus.value}"
+        )
+    return coach_name
 
 
 def is_trajectory_diagnostic_focus(

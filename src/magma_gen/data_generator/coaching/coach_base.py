@@ -3,18 +3,19 @@
 
 from typing import Any, Dict, List, Optional
 import threading, logging
+import json
 
 from magma_core.protocol.payload import BasePayload
 from magma_core.workers import LMWorker
-from magma_gen.data_generator.data_graph import FixedAnswer
+from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection
 
 from .coach_structure import CoachingRequest, TrajectoryStep
 
 class SharedCoachingState:
 
-    waiting_answer : List[FixedAnswer] # Contains answer that are waiting to be sended back to the pipeline
-    waiting_trajectory : List[CoachingRequest] # Contains requests that are waiting to be coached
-    sended : Optional[CoachingRequest] # Is set to the coaching request which is being coached. None otherwise
+    waiting_answer : List[FixedAnswer] # Completed answers waiting to be reinjected in the graph
+    waiting_trajectory : List[CoachingRequest] # Requests waiting to be coached
+    active_request : Optional[CoachingRequest] # Request currently being processed by the coaching worker
 
     shared_thread_lock = threading.Lock()
 
@@ -24,15 +25,19 @@ class SharedCoachingState:
         self.waiting_answer = []
         self.waiting_trajectory = []
         self.worker = worker
-        self.sended = None
+        self.active_request = None
 
-    def add_fixed_answer(self, a : FixedAnswer, del_traj : List[CoachingRequest] = []):
+    def add_fixed_answer(
+        self,
+        a: FixedAnswer,
+        del_traj: Optional[List[CoachingRequest]] = None,
+    ):
         with self.shared_thread_lock:
             self.waiting_answer.append(a)
             
-            for traj in del_traj:
+            for traj in del_traj or []:
                 self.waiting_trajectory.remove(traj)
-            self.sended = None
+            self.active_request = None
 
     def add_novel_trajectory(self, c : CoachingRequest):
         with self.shared_thread_lock:
@@ -40,49 +45,45 @@ class SharedCoachingState:
 
     def set_active_request(self, request: CoachingRequest):
         with self.shared_thread_lock:
-            if self.sended is not None and self.sended is not request:
+            if self.active_request is not None and self.active_request is not request:
                 raise RuntimeError("Trying to start a coaching request while another one is already active")
-            self.sended = request
+            self.active_request = request
 
     def clear_active_request(self):
         with self.shared_thread_lock:
-            self.sended = None
+            self.active_request = None
 
     def someone_coaching(self) -> bool:
         with self.shared_thread_lock:
-            return self.sended is not None
+            return self.active_request is not None
     
     def keep_alive(self):
         with self.shared_thread_lock:
-            return self.sended is not None or len(self.waiting_trajectory) > 0 or len(self.waiting_answer) > 0
+            return (
+                self.active_request is not None
+                or len(self.waiting_trajectory) > 0
+                or len(self.waiting_answer) > 0
+            )
 
     def submit(self, payload : BasePayload, callback):
         self.worker.submit(payload,callback)
 
     def get_for_coaching(self):
         with self.shared_thread_lock:
-            if len(self.waiting_trajectory) > 0 and self.sended is None:
-                self.sended = self.waiting_trajectory.pop(0)
-                return self.sended
+            if len(self.waiting_trajectory) > 0 and self.active_request is None:
+                self.active_request = self.waiting_trajectory.pop(0)
+                return self.active_request
         return None
     
-    def get_sended_view(self) -> CoachingRequest:
+    def get_active_request(self) -> CoachingRequest:
         with self.shared_thread_lock:
-            if self.sended is None:
-                raise RuntimeError("Asking a view of sended but it is None")
-            return self.sended
+            if self.active_request is None:
+                raise RuntimeError("Asking the active coaching request while nothing is active")
+            return self.active_request
 
     def get_waiting_ids_view(self) -> List[CoachingRequest]:
         with self.shared_thread_lock:
             return [waiting for waiting in self.waiting_trajectory]
-
-    def get_waiting_trajectory_count(self) -> int:
-        with self.shared_thread_lock:
-            return len(self.waiting_trajectory)
-
-    def get_waiting_answer_count(self) -> int:
-        with self.shared_thread_lock:
-            return len(self.waiting_answer)
 
     def get_pending_summary(self) -> tuple[int, bool, int]:
         """
@@ -93,7 +94,7 @@ class SharedCoachingState:
         with self.shared_thread_lock:
             return (
                 len(self.waiting_trajectory),
-                self.sended is not None,
+                self.active_request is not None,
                 len(self.waiting_answer),
             )
         
@@ -101,14 +102,14 @@ class SharedCoachingState:
         """
         Called from error to force the end of the coaching of this node.
         """
-        if self.sended is None:
-            raise RuntimeError("TRying to force a coaching to end while nothing is being coached.")
+        if self.active_request is None:
+            raise RuntimeError("Trying to force a coaching to end while nothing is being coached.")
         with self.shared_thread_lock:
             self.waiting_answer.append(FixedAnswer(
-                self.sended.target_node,
+                self.active_request.target_node,
                 traj_solved=1
             ))
-            self.sended = None
+            self.active_request = None
 
     def has_waiting_answer(self) -> bool:
         with self.shared_thread_lock:
@@ -124,8 +125,6 @@ class SharedCoachingState:
 class BaseCoach():
 
     historic : List # Allows to stock historic of data already done (format free)
-
-    thread_lock = threading.Lock() # Lock local multithreading modification
 
     shared_state : SharedCoachingState
 
@@ -165,17 +164,6 @@ class BaseCoach():
 
     def _get_current_stage_steps(self, request: CoachingRequest) -> List[TrajectoryStep]:
         return [step for step in request.steps if step.in_current_stage]
-    
-    def _get_interaction_history(self, request: CoachingRequest) -> List[tuple[str, str, bool]]:
-        trajectory: List[tuple[str, str, bool]] = []
-
-        for step in request.steps:
-            trajectory.append(("QUERY", step.query, step.diagnosable))
-            trajectory.append(("ACTION", str(step.answer["action"]), step.diagnosable))
-            if step.diagnosable and step.memory_update is not None:
-                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.diagnosable))
-
-        return trajectory
 
     def _find_running_step(
         self,
@@ -210,15 +198,16 @@ class BaseCoach():
         Build the interaction history for the extracted trajectory slice up to
         the selected node.
 
-        This follows the bad-call convention:
-        - include each query as `USER i: ...`
+        This follows:
+        - include each query as `USER i: ...` or `SYSTEM i: ...`
         - include the corresponding robot answer only for steps *before* the
           target node
         - stop as soon as the target step is reached
         """
         lines: List[str] = []
         for idx, step in enumerate(request.steps, start=1):
-            lines.append(f"USER {idx}: {step.query}")
+            r, v = self._get_query_for_interaction(step.query)
+            lines.append(f"{r} {idx}: {v}")
             if step.node.get_id() == stop_at_node_id:
                 return "\n".join(lines)
 
@@ -232,3 +221,104 @@ class BaseCoach():
         raise RuntimeError(
             "Unable to build stage interaction history: target node is missing from request steps"
         )
+    
+    def _get_query_for_interaction(self, query : str) -> tuple[str,str]:
+        try:
+            query_dict : Dict = json.loads(query)
+            if "previous_call" in query_dict:
+                query_dict.pop("previous_call")
+            return "SYSTEM", json.dumps(query_dict)
+        except:
+            return "USER", query
+
+    def _build_action_trajectory(
+        self,
+        request: CoachingRequest,
+    ) -> List[tuple[str, str, bool]]:
+        """
+        Serialize a trajectory in the format expected by the trajectory-level
+        diagnostic prompts.
+        Only diagnosable node are set to True
+        """
+        trajectory: List[tuple[str, str, bool]] = []
+        for step in request.steps:
+            answer = step.answer if isinstance(step.answer, dict) else {}
+            r, v = self._get_query_for_interaction(step.query)
+            trajectory.append((r, v, step.diagnosable))
+            trajectory.append(("ACTION", str(answer.get("action", {})), step.diagnosable))
+            if step.diagnosable and step.memory_update is not None:
+                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.diagnosable))
+        return trajectory
+
+    def _parse_json_answer(
+        self,
+        raw_output: str,
+        *,
+        require_action_key: bool = True,
+        require_non_empty_action: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        try:
+            out_dict = json.loads(raw_output)
+        except Exception:
+            return None
+
+        think = out_dict.get("think")
+        say = out_dict.get("say")
+        if think is None or say is None:
+            return None
+
+        if "action" not in out_dict:
+            if require_action_key:
+                return None
+            action: Any = {}
+        else:
+            action = out_dict["action"]
+            if isinstance(action, list):
+                action = action[0] if len(action) > 0 else {}
+
+        if not isinstance(action, dict):
+            return None
+        if require_non_empty_action and action == {}:
+            return None
+
+        return {
+            "think": think,
+            "say": say,
+            "action": action,
+        }
+
+    def _complete_request(
+        self,
+        request: CoachingRequest,
+        *,
+        fixed_node,
+        main: Optional[NodeInjection],
+        extras: Optional[List[NodeInjection]] = None,
+        history_node_id: Optional[int] = None,
+    ) -> tuple[int, int]:
+        waitings = self.shared_state.get_waiting_ids_view()
+        to_remove = [
+            waiting
+            for waiting in waitings
+            if (
+                waiting.terminal_node.get_id() == request.terminal_node.get_id()
+                and waiting.target_node.get_id() == request.target_node.get_id()
+                and waiting.focus == request.focus
+                and waiting.terminal_event == request.terminal_event
+            )
+        ]
+        self.shared_state.add_fixed_answer(
+            FixedAnswer(
+                fixed_node=fixed_node,
+                traj_solved=len(to_remove) + 1,
+                main=main,
+                extras=list(extras or []),
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
+            ),
+            to_remove,
+        )
+        self.historic.append(
+            history_node_id if history_node_id is not None else request.terminal_node.get_id()
+        )
+        return len(waitings), len(to_remove)
