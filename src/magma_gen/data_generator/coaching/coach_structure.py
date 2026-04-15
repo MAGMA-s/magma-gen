@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import Any, Iterable, Literal, Optional
 
 from magma_gen.data_generator.data_graph.node import Node, RunningNode
 from ..data_graph import StepStatusSummary
@@ -25,6 +25,7 @@ class RepairFocus(Enum):
     FORMAT_FIX = "format_fix"
 
 CoachName = Literal["bad_call", "failure", "format", "recovery", "suboptimal"]
+COACHING_NODE_ROLE_SEPARATOR = "@"
 
 # Single source of truth for the coaching dispatch table.
 # The router uses it to decide whether a candidate is actually supported, and
@@ -58,6 +59,49 @@ def build_coaching_type(
     focus: RepairFocus,
 ) -> str:
     return f"{terminal_event.value}:{focus.value}"
+
+
+def build_created_node_coaching_type(
+    coaching_type: str,
+    node_role: str,
+) -> str:
+    return f"{coaching_type}{COACHING_NODE_ROLE_SEPARATOR}{node_role}"
+
+
+def strip_created_node_role(coaching_type: str) -> str:
+    return coaching_type.split(COACHING_NODE_ROLE_SEPARATOR, 1)[0]
+
+
+def get_created_node_role(coaching_type: str) -> Optional[str]:
+    parts = coaching_type.split(COACHING_NODE_ROLE_SEPARATOR, 1)
+    if len(parts) == 1:
+        return None
+    return parts[1]
+
+
+def get_coaching_focus_value(coaching_type: str) -> Optional[str]:
+    normalized = strip_created_node_role(coaching_type)
+    parts = normalized.split(":", 1)
+    if len(parts) != 2:
+        return None
+    return parts[1]
+
+
+def coaching_type_has_focus(
+    coaching_type: str,
+    focus: RepairFocus,
+) -> bool:
+    return get_coaching_focus_value(coaching_type) == focus.value
+
+
+def coaching_type_has_any_focus(
+    coaching_type: str,
+    focuses: Iterable[RepairFocus],
+) -> bool:
+    focus_value = get_coaching_focus_value(coaching_type)
+    if focus_value is None:
+        return False
+    return any(focus_value == focus.value for focus in focuses)
 
 
 def resolve_coach_name(

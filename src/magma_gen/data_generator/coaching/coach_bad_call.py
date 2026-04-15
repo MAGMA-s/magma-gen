@@ -123,8 +123,9 @@ class BadCallCoaching(BaseCoach):
                 "Bad-call coaching of node %d failed because the corrected answer is invalid",
                 request.target_node.get_id(),
             )
+            selected_fixed_node = self.fixed_node
             self._reset_bad_call_state()
-            self.shared_state.force_stop_coaching()
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         self._finalize_bad_call_answer(
@@ -174,8 +175,9 @@ class BadCallCoaching(BaseCoach):
                 "Bad-call recovery coaching of node %d failed because one corrected answer is invalid",
                 request.target_node.get_id(),
             )
+            selected_fixed_node = self.fixed_node
             self._reset_bad_call_state()
-            self.shared_state.force_stop_coaching()
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         self._finalize_bad_call_answer(

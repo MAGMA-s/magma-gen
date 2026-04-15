@@ -54,12 +54,15 @@ class NodeResult:
 class NodeCoachingInfo:
     type_coaching: Optional[str] = None # The coaching type used to create this node (None if not created by coach)
     diagnosed_as_faulty: bool = False # True if corrected
-    diagnostic_types: List[str] = field(default_factory=list) # Coaching type that mark the node as faulty
+    diagnostic_types: List[str] = field(default_factory=list) # Coaching type already consumed on this node
     trajectory_diagnostic_applied: bool = False # If a diagnostic has been used on this node
 
     def add_diagnostic_type(self, diagnostic_type: str) -> None:
         if diagnostic_type not in self.diagnostic_types:
             self.diagnostic_types.append(diagnostic_type)
+
+    def has_diagnostic_type(self, diagnostic_type: str) -> bool:
+        return diagnostic_type in self.diagnostic_types
 
     def to_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
         return {
@@ -132,9 +135,13 @@ class Node(ABC):
     def is_generated_by_coaching(self) -> bool:
         return self.coaching.type_coaching is not None
 
-    def mark_diagnosed_as_faulty(self, diagnostic_type: str) -> None:
-        self.coaching.diagnosed_as_faulty = True
+    def mark_coaching_handled(self, diagnostic_type: str, faulty : bool) -> None:
         self.coaching.add_diagnostic_type(diagnostic_type)
+        if faulty:
+            self.coaching.diagnosed_as_faulty = True
+
+    def has_been_handled_by_coaching(self, diagnostic_type: str) -> bool:
+        return self.coaching.has_diagnostic_type(diagnostic_type)
 
     def mark_trajectory_diagnostic_applied(self) -> None:
         self.coaching.trajectory_diagnostic_applied = True

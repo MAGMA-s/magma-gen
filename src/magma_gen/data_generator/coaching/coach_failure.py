@@ -129,9 +129,8 @@ class FailureCoaching(BaseCoach):
         self,
         list_messages: List[dict],
         request: CoachingRequest,
-    ) -> TrajectoryStep:
+    ) -> Optional[TrajectoryStep]:
         stage_steps = self._get_diagnosable_steps(request)
-        fallback_step = stage_steps[-1]
 
         try:
             out_dict = json.loads(list_messages[-1]["content"])
@@ -142,11 +141,11 @@ class FailureCoaching(BaseCoach):
             return stage_steps[step_index]
         except Exception as exc:
             self.logger.warning(
-                "Failure diagnostic for node %d did not yield a valid causal step, falling back to terminal step: %s",
+                "Failure diagnostic for node %d did not yield a valid causal step; aborting correction: %s",
                 request.terminal_node.get_id(),
                 exc,
             )
-            return fallback_step
+            return None
     
     def _on_action_diagnostic(self, fut : Future):
         _, list_messages = fut.result()
@@ -155,6 +154,11 @@ class FailureCoaching(BaseCoach):
         request = self.shared_state.get_active_request()
 
         target_step = self._get_generic_failure_target_step(list_messages, request)
+        if target_step is None:
+            self.current_payload = None
+            self.fixed_node = None
+            self._abort_request(request)
+            return
         if not isinstance(target_step.node, AgentNode):
             raise RuntimeError("Generic failure correction currently supports only AgentNode targets")
         self.fixed_node = target_step.node
@@ -199,9 +203,10 @@ class FailureCoaching(BaseCoach):
                 "Coaching of node %d failed because the corrected answer is invalid",
                 request.terminal_node.get_id(),
             )
+            selected_fixed_node = self.fixed_node
             self.current_payload = None
             self.fixed_node = None
-            self.shared_state.force_stop_coaching()
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)

@@ -114,9 +114,8 @@ class RecoveryCoaching(BaseCoach):
         self,
         list_messages: List[Dict[str, Any]],
         request: CoachingRequest,
-    ) -> tuple[RecoveryTarget, str]:
+    ) -> Optional[tuple[RecoveryTarget, str]]:
         stage_steps = self._get_diagnosable_steps(request)
-        fallback_step = stage_steps[-1]
 
         try:
             out_dict = json.loads(list_messages[-1]["content"])
@@ -133,14 +132,11 @@ class RecoveryCoaching(BaseCoach):
             return target_node, problem_type
         except Exception as exc:
             self.logger.warning(
-                "Recovery diagnostic for node %d did not yield a valid causal step/type, falling back to terminal step: %s",
+                "Recovery diagnostic for node %d did not yield a valid causal step/type; aborting correction: %s",
                 request.terminal_node.get_id(),
                 exc,
             )
-            fallback_node = fallback_step.node
-            if not isinstance(fallback_node, (AgentNode, CommanderNode)):
-                raise RuntimeError("Recovery fallback selected an unsupported node type")
-            return fallback_node, "DECISION_ERROR"
+            return None
 
     def _build_target_interaction_history(
         self,
@@ -177,7 +173,13 @@ class RecoveryCoaching(BaseCoach):
             raise RuntimeError("Getting a recovery diagnostic but current payload is None")
 
         request = self.shared_state.get_active_request()
-        fixed_node, problem_type = self._get_injection_target_step(list_messages, request)
+        target = self._get_injection_target_step(list_messages, request)
+        if target is None:
+            self._reset_recovery_state()
+            self._abort_request(request)
+            return
+
+        fixed_node, problem_type = target
         self.fixed_node = fixed_node
         payload = RecoveryFixPayload(
             old_messages=list_messages,
@@ -238,8 +240,9 @@ class RecoveryCoaching(BaseCoach):
                 request.target_node.get_id(),
                 request.focus.value,
             )
+            selected_fixed_node = self.fixed_node
             self._reset_recovery_state()
-            self.shared_state.force_stop_coaching()
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)

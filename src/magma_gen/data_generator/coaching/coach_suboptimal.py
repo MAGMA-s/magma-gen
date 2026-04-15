@@ -13,7 +13,7 @@ from magma_core.protocol.payload.sub_optimal_coaching import (
 )
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
+from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 
 from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 
@@ -96,7 +96,7 @@ class SuboptimalCoaching(BaseCoach):
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
             self.fixed_node = None
-            self.shared_state.add_fixed_answer(FixedAnswer(request.target_node, traj_solved=1,coaching_type="none"))
+            self._abort_request(request)
             return
 
         payload = SubOptimalFixPayload(
@@ -118,8 +118,18 @@ class SuboptimalCoaching(BaseCoach):
         try:
             new_answer = extract_json_from_answer(result, "CORRECTED_ANSWER")
         except:
-            self.shared_state.force_stop_coaching()
-            self.logger.warning("Coaching of node %d fail : Failed to find the json answer in coaching proposal", self.fixed_node.get_id())
+            selected_fixed_node = self.fixed_node
+            self.fixed_node = None
+            self._abort_request(request, fixed_node=selected_fixed_node)
+            target_node_id = (
+                request.target_node.get_id()
+                if selected_fixed_node is None
+                else selected_fixed_node.get_id()
+            )
+            self.logger.warning(
+                "Coaching of node %d fail : Failed to find the json answer in coaching proposal",
+                target_node_id,
+            )
             return 
         
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)

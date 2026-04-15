@@ -14,6 +14,7 @@ from .coach_structure import (
     CoachingTerminalEvent,
     RepairFocus,
     TrajectoryStep,
+    coaching_type_has_any_focus,
     is_trajectory_diagnostic_focus,
     resolve_coach_name,
 )
@@ -34,6 +35,16 @@ class RoutingContext:
 
 
 class CoachingRouter:
+    _BAD_CALL_FOCI = (
+        RepairFocus.BAD_CALL_FIX,
+        RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
+    )
+    _PLANNER_FOCI = (
+        RepairFocus.RECOVER_PLANNER_ERROR,
+        RepairFocus.INFORM_PLANNER_ERROR,
+    )
+    _NON_GENERIC_SUBOPTIMAL_FOCI = _BAD_CALL_FOCI + _PLANNER_FOCI
+
     def __init__(self) -> None:
         self._current_task_description: Dict = {}
         self.logger = logging.getLogger("COACHING.ROUTER")
@@ -295,6 +306,37 @@ class CoachingRouter:
     def _is_single_tool_trajectory(self, steps: List[TrajectoryStep]) -> bool:
         return all(step.get_step_summary().is_single_tool() for step in steps)
 
+    def _node_has_any_coaching_focus(
+        self,
+        node: Node,
+        focuses: tuple[RepairFocus, ...],
+    ) -> bool:
+        coaching_info = node.get_coaching_info()
+        if (
+            coaching_info.type_coaching is not None
+            and coaching_type_has_any_focus(coaching_info.type_coaching, focuses)
+        ):
+            return True
+
+        return any(
+            coaching_type_has_any_focus(diagnostic_type, focuses)
+            for diagnostic_type in coaching_info.diagnostic_types
+        )
+
+    def _step_has_any_coaching_focus(
+        self,
+        step: TrajectoryStep,
+        focuses: tuple[RepairFocus, ...],
+    ) -> bool:
+        return self._node_has_any_coaching_focus(step.node, focuses)
+
+    def _trajectory_contains_any_coaching_focus(
+        self,
+        steps: List[TrajectoryStep],
+        focuses: tuple[RepairFocus, ...],
+    ) -> bool:
+        return any(self._step_has_any_coaching_focus(step, focuses) for step in steps)
+
     def _select_candidates(
         self,
         context: RoutingContext,
@@ -320,7 +362,10 @@ class CoachingRouter:
             return [(planner_focus, planner_target)]
         
         if terminal_event == CoachingTerminalEvent.FAILURE and len(steps) == 1:
-            if terminal_step.get_step_summary().get_single_error_flag() == ToolErrorFlag.BAD_CALL:
+            if (
+                terminal_step.get_step_summary().get_single_error_flag() == ToolErrorFlag.BAD_CALL
+                and not self._step_has_any_coaching_focus(terminal_step, self._BAD_CALL_FOCI)
+            ):
                 return [(RepairFocus.BAD_CALL_FIX, steps[0].node)]
         
         bad_call_focus, bad_call_target = self._get_bad_call_focus(steps, terminal_event)
@@ -335,6 +380,23 @@ class CoachingRouter:
             return [(injection_focus, injection_target)]
 
         if terminal_event == CoachingTerminalEvent.EXCEEDED:
+            return []
+
+        if (
+            terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL
+            and self._trajectory_contains_any_coaching_focus(
+                context.steps,
+                self._NON_GENERIC_SUBOPTIMAL_FOCI,
+            )
+        ):
+            self.logger.info(
+                (
+                    "Skipping generic divergence for node=%d stage=%d because the trajectory already "
+                    "contains handled planner/bad-call coaching markers"
+                ),
+                context.terminal_node.get_id(),
+                context.stage_id,
+            )
             return []
 
         return [(RepairFocus.GENERIC_DIVERGENCE, terminal_step.node)]
@@ -407,6 +469,10 @@ class CoachingRouter:
         for step in current_stage_steps:
             step_flag = step.get_step_summary().get_single_error_flag()
             if step_flag == ToolErrorFlag.BAD_CALL:
+                if self._step_has_any_coaching_focus(step, self._BAD_CALL_FOCI):
+                    if next_loop_break:
+                        break
+                    continue
                 if next_loop_break:
                     recover_step = step.node
                 else:
@@ -430,10 +496,17 @@ class CoachingRouter:
             return None, None
 
         first_planner_error: Optional[Node] = None
+        planner_error_already_coached = False
         previous_was_planner_error = False
 
         for step in current_stage_steps:
             if step.get_step_summary().get_single_error_flag() == ToolErrorFlag.PLANNER_ERROR:
+                if self._step_has_any_coaching_focus(step, self._PLANNER_FOCI):
+                    planner_error_already_coached = True
+                    previous_was_planner_error = False
+                    continue
+                if planner_error_already_coached:
+                    return RepairFocus.INFORM_PLANNER_ERROR, step.node
                 if first_planner_error is None:
                     first_planner_error = step.node
                 elif previous_was_planner_error:

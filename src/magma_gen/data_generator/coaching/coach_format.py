@@ -6,7 +6,7 @@ import logging
 from concurrent.futures import Future
 
 from magma_core.protocol.payload.format_coaching import FormatFixPayload
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
+from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 
@@ -65,12 +65,7 @@ class FormatCoaching(BaseCoach):
                 "Format coaching of node %d failed because the corrected answer is still invalid",
                 request.target_node.get_id(),
             )
-            self.shared_state.add_fixed_answer(
-                FixedAnswer(
-                    fixed_node=request.target_node,
-                    traj_solved=1,
-                )
-            )
+            self._abort_request(request)
             return
 
         waiting_before, pruned_waiting = self._complete_request(

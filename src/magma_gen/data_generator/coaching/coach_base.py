@@ -105,9 +105,12 @@ class SharedCoachingState:
         if self.active_request is None:
             raise RuntimeError("Trying to force a coaching to end while nothing is being coached.")
         with self.shared_thread_lock:
+            request = self.active_request
             self.waiting_answer.append(FixedAnswer(
-                self.active_request.target_node,
-                traj_solved=1
+                fixed_node=request.target_node,
+                traj_solved=1,
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=False,
             ))
             self.active_request = None
 
@@ -289,6 +292,25 @@ class BaseCoach():
             "say": say,
             "action": action,
         }
+
+    def _abort_request(
+        self,
+        request: CoachingRequest,
+        *,
+        fixed_node=None,
+        history_node_id: Optional[int] = None,
+    ) -> None:
+        self.shared_state.add_fixed_answer(
+            FixedAnswer(
+                fixed_node=request.target_node if fixed_node is None else fixed_node,
+                traj_solved=1,
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=False,
+            )
+        )
+        self.historic.append(
+            history_node_id if history_node_id is not None else request.terminal_node.get_id()
+        )
 
     def _complete_request(
         self,

@@ -7,6 +7,7 @@ from queue import Queue
 from ...data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from ...data_graph.single_agent_node import AgentNode 
 from ...data_graph.single_agent_node import CompleteSituationNode
+from ...coaching.coach_structure import build_created_node_coaching_type
 from magma_core.base.data_structures import StatusReturn
 
 from ..generic_end import BaseNodeEndManager
@@ -148,9 +149,10 @@ class SingleNodeEndManager(BaseNodeEndManager):
         if injection.anchor == ReinjectionAnchor.FIXED_NODE:
             parent_situation = fixed_node.get_parent()
             # If it's a fixed node case, that's means we replace the older one
-            fixed_node.mark_diagnosed_as_faulty(coaching_type) 
+            fixed_node.mark_coaching_handled(coaching_type, True) 
 
         elif injection.anchor == ReinjectionAnchor.RECOVERY_NODE:
+            fixed_node.mark_coaching_handled(coaching_type, False)
             if injection.status_dict is None:
                 raise RuntimeError("A recovery_node injection requires a status_dict")
             parent_situation = self._build_recovery_situation(
@@ -183,7 +185,9 @@ class SingleNodeEndManager(BaseNodeEndManager):
             stage_id=stage_id
         )
         parent_situation.add_child(created)
-        created.mark_created_by_coaching(coaching_type)
+        created.mark_created_by_coaching(
+            build_created_node_coaching_type(coaching_type, injection.anchor.value)
+        )
         if injection.anchor == ReinjectionAnchor.FIXED_NODE and fixed_node.has_trajectory_diagnostic_applied():
             # We do this to ensure that we mark the novel trajectory also as diagnosed (only if the fixed node was diagnosided)
             created.mark_trajectory_diagnostic_applied()
