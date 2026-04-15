@@ -53,6 +53,8 @@ class NodeResult:
 @dataclass
 class NodeCoachingInfo:
     type_coaching: Optional[str] = None # The coaching type used to create this node (None if not created by coach)
+    coaching_role: Optional[str] = None # The coaching role (fixed_node or recovery_node or recovery_fixed_node)
+
     diagnosed_as_faulty: bool = False # True if corrected
     diagnostic_types: List[str] = field(default_factory=list) # Coaching type already consumed on this node
     trajectory_diagnostic_applied: bool = False # If a diagnostic has been used on this node
@@ -61,8 +63,8 @@ class NodeCoachingInfo:
         if diagnostic_type not in self.diagnostic_types:
             self.diagnostic_types.append(diagnostic_type)
 
-    def has_diagnostic_type(self, diagnostic_type: str) -> bool:
-        return diagnostic_type in self.diagnostic_types
+    def has_diagnostic_type(self) -> bool:
+        return len(self.diagnostic_types) > 0
 
     def to_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
         return {
@@ -129,7 +131,7 @@ class Node(ABC):
     def get_coaching_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
         return self.coaching.to_dict()
 
-    def mark_created_by_coaching(self, coaching_type: str) -> None:
+    def mark_created_by_coaching(self, coaching_type: str, node_role : str) -> None:
         self.coaching.type_coaching = coaching_type
 
     def is_generated_by_coaching(self) -> bool:
@@ -140,8 +142,8 @@ class Node(ABC):
         if faulty:
             self.coaching.diagnosed_as_faulty = True
 
-    def has_been_handled_by_coaching(self, diagnostic_type: str) -> bool:
-        return self.coaching.has_diagnostic_type(diagnostic_type)
+    def has_been_handled_by_coaching(self) -> bool:
+        return self.coaching.has_diagnostic_type()
 
     def mark_trajectory_diagnostic_applied(self) -> None:
         self.coaching.trajectory_diagnostic_applied = True
@@ -202,9 +204,6 @@ class RunningNode(Node):
     @property
     def coached_node(self) -> bool:
         return self.is_generated_by_coaching()
-
-    def mark_as_special(self):
-        self.mark_created_by_coaching("legacy:special")
 
     def set_step_summary(self, step_summary: StepStatusSummary):
         self.step_summary = step_summary

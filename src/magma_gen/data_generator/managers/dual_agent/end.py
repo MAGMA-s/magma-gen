@@ -210,7 +210,7 @@ class DualNodeEndManager(BaseNodeEndManager):
 
 
     def _generate_memory(self, fut : Future):
-
+        raise NotImplementedError()
         i, result = fut.result()
 
         try:

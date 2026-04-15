@@ -54,44 +54,12 @@ SUPPORTED_COACHING_ROUTES: dict[tuple["CoachingTerminalEvent", "RepairFocus"], C
 }
 
 
-def build_coaching_type(
-    terminal_event: CoachingTerminalEvent,
-    focus: RepairFocus,
-) -> str:
-    return f"{terminal_event.value}:{focus.value}"
-
-
-def build_created_node_coaching_type(
-    coaching_type: str,
-    node_role: str,
-) -> str:
-    return f"{coaching_type}{COACHING_NODE_ROLE_SEPARATOR}{node_role}"
-
-
-def strip_created_node_role(coaching_type: str) -> str:
-    return coaching_type.split(COACHING_NODE_ROLE_SEPARATOR, 1)[0]
-
-
-def get_created_node_role(coaching_type: str) -> Optional[str]:
-    parts = coaching_type.split(COACHING_NODE_ROLE_SEPARATOR, 1)
-    if len(parts) == 1:
-        return None
-    return parts[1]
-
 
 def get_coaching_focus_value(coaching_type: str) -> Optional[str]:
-    normalized = strip_created_node_role(coaching_type)
-    parts = normalized.split(":", 1)
+    parts = coaching_type.split(":", 1)
     if len(parts) != 2:
         return None
     return parts[1]
-
-
-def coaching_type_has_focus(
-    coaching_type: str,
-    focus: RepairFocus,
-) -> bool:
-    return get_coaching_focus_value(coaching_type) == focus.value
 
 
 def coaching_type_has_any_focus(
@@ -186,7 +154,7 @@ class CoachingRequest:
 
     @property
     def coaching_type(self) -> str:
-        return build_coaching_type(self.terminal_event, self.focus)
+        return f"{self.terminal_event.value}:{self.focus.value}"
 
     @property
     def applies_trajectory_diagnostic(self) -> bool:

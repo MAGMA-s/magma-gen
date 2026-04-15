@@ -67,9 +67,6 @@ class MemorizerNode(Node):
     @property
     def coached(self) -> bool:
         return self.is_generated_by_coaching()
-
-    def mark_as_coached(self):
-        self.mark_created_by_coaching("legacy:memorizer")
     
 class SituationNode(Node):
 

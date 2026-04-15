@@ -13,7 +13,7 @@ from magma_core.base.data_structures import (
     ToolErrorFlag,
     UserInstruction,
 )
-from magma_gen.data_generator.coaching.coach_structure import CoachingTerminalEvent
+from magma_gen.data_generator.coaching.debug import CoachingDebugCase, DebugNodeCoachingState, CoachingTerminalEvent
 from magma_gen.data_generator.coaching.debug import CoachingDebugCase
 from magma_gen.data_generator.data_graph import StepStatusSummary
 from magma_gen.data_generator.data_graph.single_agent_node import (
@@ -581,6 +581,7 @@ def double_planner_error_then_inform() -> CoachingDebugCase:
 
 def injection_error_failure() -> CoachingDebugCase:
     # Injection error followed by a failure (NO ACTION)
+    # Must normally trigger an injection failure.
     root = CompleteSituationNode(_make_situation("Take one red cube."))
 
     _, after_fetch = _append_step(

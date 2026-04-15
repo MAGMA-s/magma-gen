@@ -7,7 +7,6 @@ from queue import Queue
 from ...data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
 from ...data_graph.single_agent_node import AgentNode 
 from ...data_graph.single_agent_node import CompleteSituationNode
-from ...coaching.coach_structure import build_created_node_coaching_type
 from magma_core.base.data_structures import StatusReturn
 
 from ..generic_end import BaseNodeEndManager
@@ -185,9 +184,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
             stage_id=stage_id
         )
         parent_situation.add_child(created)
-        created.mark_created_by_coaching(
-            build_created_node_coaching_type(coaching_type, injection.anchor.value)
-        )
+        created.mark_created_by_coaching(coaching_type, injection.anchor.value)
         if injection.anchor == ReinjectionAnchor.FIXED_NODE and fixed_node.has_trajectory_diagnostic_applied():
             # We do this to ensure that we mark the novel trajectory also as diagnosed (only if the fixed node was diagnosided)
             created.mark_trajectory_diagnostic_applied()
