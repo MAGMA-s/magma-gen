@@ -230,6 +230,8 @@ class BadCallCoaching(BaseCoach):
                 traj_solved=len(to_remove) + 1,
                 main=main,
                 extras=extras,
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
             ),
             to_remove,
         )

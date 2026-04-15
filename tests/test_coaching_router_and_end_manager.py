@@ -389,7 +389,7 @@ def test_router_prioritizes_explicit_recover_over_other_focuses(
     assert requests[0].target_node is nodes[0]
 
 
-def test_router_classifies_single_step_failure_as_bad_call() -> None:
+def test_router_classifies_single_step_failure_without_bad_call_as_generic_divergence() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}],
         summaries=[
@@ -405,7 +405,7 @@ def test_router_classifies_single_step_failure_as_bad_call() -> None:
     requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
 
     assert len(requests) == 1
-    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
+    assert requests[0].focus == RepairFocus.GENERIC_DIVERGENCE
     assert requests[0].target_node is nodes[0]
 
 
@@ -515,21 +515,36 @@ def test_router_prioritizes_explicit_recover_for_exceeded_with_planner_error() -
     assert requests[0].target_node is nodes[-1]
 
 
-def test_router_does_not_requeue_coached_node_but_allows_descendant() -> None:
+def test_router_allows_generated_terminal_node_when_more_than_one_step_remains() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}],
         summaries=[
             _make_summary(ToolErrorFlag.NONE),
-            _make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+            _make_summary(ToolErrorFlag.NONE, result=False),
         ],
     )
     router = _build_router()
 
-    nodes[0].mark_as_special()
+    nodes[0].mark_created_by_coaching("format_error:format_fix")
     request = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})[0]
     assert request is not None
 
-    nodes[-1].mark_as_special()
+    nodes[-1].mark_created_by_coaching("bad_call:bad_call_fix")
+    allowed = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+    assert len(allowed) == 1
+    assert allowed[0].focus == RepairFocus.GENERIC_DIVERGENCE
+
+
+def test_router_skips_generated_terminal_node_when_only_one_effective_step_remains() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+        ],
+    )
+    router = _build_router()
+
+    nodes[-1].mark_created_by_coaching("bad_call:bad_call_fix")
     blocked = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
     assert blocked == []
 
@@ -565,6 +580,80 @@ def test_router_extracts_linked_previous_stage_steps_even_with_non_empty_instruc
     assert len(requests) == 1
     assert [step.node.get_id() for step in requests[0].steps] == [1, 2]
     assert [step.in_current_stage for step in requests[0].steps] == [False, True]
+
+
+def test_router_applies_trajectory_diagnostic_boundary_to_suffix() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[
+            {"name": "take"},
+            {"name": "place"},
+            {"name": "move"},
+            {"name": "drop"},
+        ],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False),
+        ],
+    )
+    nodes[1].mark_trajectory_diagnostic_applied()
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.GENERIC_DIVERGENCE
+    assert [step.in_current_stage for step in requests[0].steps] == [False, False, True, True]
+    assert requests[0].traj_id == [3, 4]
+
+
+def test_router_skips_generic_divergence_when_only_terminal_step_remains_after_boundary() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[
+            {"name": "take"},
+            {"name": "place"},
+            {"name": "move"},
+            {"name": "drop"},
+        ],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False),
+        ],
+    )
+    nodes[2].mark_trajectory_diagnostic_applied()
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert requests == []
+
+
+def test_router_keeps_terminal_bad_call_fix_when_only_terminal_step_remains_after_boundary() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[
+            {"name": "take"},
+            {"name": "place"},
+            {"name": "move"},
+            {"name": "drop"},
+        ],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.BAD_CALL, result=False),
+        ],
+    )
+    nodes[2].mark_trajectory_diagnostic_applied()
+    router = _build_router()
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
+    assert requests[0].target_node is nodes[-1]
 
 
 # CoachingManager forwarding: enqueueing should preserve the number of produced
@@ -658,6 +747,69 @@ def test_generic_end_counts_all_created_coaching_requests() -> None:
     manager.node_ended(nodes[0].get_id(), status)
 
     assert counter_manager.coaching_count == 2
+
+
+def test_generic_end_does_not_block_generated_terminal_node_before_router_policy() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE)],
+    )
+    nodes[0].mark_created_by_coaching("bad_call:bad_call_fix")
+
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[0])
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[False],
+        error_flags=[ToolErrorFlag.NONE],
+        stage_id=0,
+        error_descriptions=["failure"],
+        mess="boom",
+    )
+    status.stage_success = StageSuccess.FAILED
+    status.stage_state = StageState.OPTIMAL
+
+    manager.node_ended(nodes[0].get_id(), status)
+
+    assert coaching_manager.events[0][1] == CoachingTerminalEvent.FAILURE
+
+
+def test_generic_end_allows_diagnosed_node_that_was_not_generated_by_coaching() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE)],
+    )
+    nodes[0].mark_diagnosed_as_faulty("failure:generic_divergence")
+    nodes[0].mark_trajectory_diagnostic_applied()
+
+    coaching_manager = _FakeCoachingManager()
+    graph_manager = _FakeGraphManager(nodes[0])
+    counter_manager = _FakeCounterManager()
+    manager = _TestEndManager(
+        graph_manager=graph_manager,
+        coaching_manager=coaching_manager,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,
+    )
+    status = ToolStatus(
+        result=[False],
+        error_flags=[ToolErrorFlag.NONE],
+        stage_id=0,
+        error_descriptions=["failure"],
+        mess="boom",
+    )
+    status.stage_success = StageSuccess.FAILED
+    status.stage_state = StageState.OPTIMAL
+
+    manager.node_ended(nodes[0].get_id(), status)
+
+    assert coaching_manager.events[0][1] == CoachingTerminalEvent.FAILURE
 
 
 def test_generic_end_forces_exceeded_on_consecutive_bad_calls() -> None:

@@ -59,7 +59,7 @@ class CoachingManager():
         self.router.set_descriptions(desc)
 
     def _describe_coaching_type(self, request: CoachingRequest) -> str:
-        return f"{request.terminal_event.value}:{request.focus.value}"
+        return request.coaching_type
 
     def _resolve_coach_name(self, request: CoachingRequest) -> str:
         if request.focus in {

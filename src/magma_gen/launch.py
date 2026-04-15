@@ -219,6 +219,9 @@ def main(args):
     magma_config = MAGMAConfig.load(default_path)
     magma_config.override_with_dict(config_dict)
 
+    if magma_config.generate["mode"] == "dual":
+        raise NotImplementedError("This mode is not supported anymore for CORL version")
+
     if args.preset is not None:
         runner = GenerationTaskRunner(
             task_preset=args.preset,

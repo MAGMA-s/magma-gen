@@ -42,6 +42,11 @@ class SingleNodeEndManager(BaseNodeEndManager):
             if not isinstance(answer.fixed_node, AgentNode):
                 raise RuntimeError(f"Coaching returned an unknow type {type(answer.fixed_node)}. Want only AgentNode.")
 
+            if answer.coaching_type is not None:
+                answer.fixed_node.mark_diagnosed_as_faulty(answer.coaching_type)
+                if answer.applies_trajectory_diagnostic:
+                    answer.fixed_node.mark_trajectory_diagnostic_applied()
+
             injections: List[NodeInjection] = []
             if answer.main is not None:
                 injections.append(answer.main)
@@ -70,6 +75,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
                     injection=injection,
                     stage_id=stage_id,
                     new_fixed_node=new_fixed_node,
+                    coaching_type=self._resolve_created_coaching_type(answer),
                 )
                 if created is None:
                     skipped_injections += 1
@@ -86,7 +92,6 @@ class SingleNodeEndManager(BaseNodeEndManager):
                     )
                     continue
 
-                created.mark_as_special()
                 created_nodes.append(created)
                 if injection is answer.main:
                     new_fixed_node = created
@@ -139,6 +144,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
         injection: NodeInjection,
         stage_id: int,
         new_fixed_node: Optional[AgentNode],
+        coaching_type: str,
     ) -> Optional[AgentNode]:
         if injection.anchor == ReinjectionAnchor.FIXED_NODE:
             parent_situation = fixed_node.get_parent()
@@ -174,7 +180,15 @@ class SingleNodeEndManager(BaseNodeEndManager):
             stage_id=stage_id
         )
         parent_situation.add_child(created)
+        created.mark_created_by_coaching(coaching_type)
+        if injection.anchor == ReinjectionAnchor.FIXED_NODE:
+            created.inherit_trajectory_diagnostic_applied(fixed_node)
         return created
+
+    def _resolve_created_coaching_type(self, answer: FixedAnswer) -> str:
+        if answer.coaching_type is not None:
+            return answer.coaching_type
+        return "legacy:reinjected"
 
     def _build_recovery_situation(
         self,

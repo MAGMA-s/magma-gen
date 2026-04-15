@@ -76,17 +76,6 @@ class BaseNodeEndManager(ABC):
         if self.coaching_manager is None or self.deactivate_coaching:
             return False
 
-        # A coached node is already the output of a previous coaching attempt.
-        # Re-coaching it again makes loops much more likely and quickly burns
-        # the per-stage budget we are trying to protect here.
-        if commander_node.coached_node:
-            self.logger.info(
-                "Skipping coaching for node %d at stage %d because it already comes from coaching",
-                commander_node.id,
-                stage_id,
-            )
-            return False
-
         budget = self.counter_manager.get_coaching_budget(stage_id)
         if (
             budget.pending >= MAX_PENDING_COACHING_PER_STAGE

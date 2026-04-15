@@ -25,6 +25,30 @@ class RepairFocus(Enum):
     FORMAT_FIX = "format_fix"
 
 
+def build_coaching_type(
+    terminal_event: CoachingTerminalEvent,
+    focus: RepairFocus,
+) -> str:
+    return f"{terminal_event.value}:{focus.value}"
+
+
+def is_trajectory_diagnostic_focus(
+    terminal_event: CoachingTerminalEvent,
+    focus: RepairFocus,
+) -> bool:
+    if focus == RepairFocus.GENERIC_DIVERGENCE:
+        return terminal_event in {
+            CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+            CoachingTerminalEvent.FAILURE,
+        }
+
+    return focus == RepairFocus.INJECTION_DIVERGENCE and terminal_event in {
+        CoachingTerminalEvent.FAILURE,
+        CoachingTerminalEvent.NO_ACTION,
+        CoachingTerminalEvent.EXCEEDED,
+    }
+
+
 @dataclass
 class TrajectoryStep:
     # Ref to the node (commander / agent)
@@ -39,7 +63,8 @@ class TrajectoryStep:
     memory_update : Optional[dict]
     
     # Additional Information
-    in_current_stage: bool
+    diagnosable: bool
+    in_current_stage : bool
 
     def get_step_summary(self) -> StepStatusSummary:
         if self.node.step_summary is None:
@@ -67,3 +92,14 @@ class CoachingRequest:
     @property
     def node(self) -> "RunningNode":
         return self.terminal_node
+
+    @property
+    def coaching_type(self) -> str:
+        return build_coaching_type(self.terminal_event, self.focus)
+
+    @property
+    def applies_trajectory_diagnostic(self) -> bool:
+        """
+        Return True if this request implies a diagnostic.
+        """
+        return is_trajectory_diagnostic_focus(self.terminal_event, self.focus)

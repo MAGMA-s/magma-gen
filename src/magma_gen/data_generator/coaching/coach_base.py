@@ -165,6 +165,17 @@ class BaseCoach():
 
     def _get_current_stage_steps(self, request: CoachingRequest) -> List[TrajectoryStep]:
         return [step for step in request.steps if step.in_current_stage]
+    
+    def _get_interaction_history(self, request: CoachingRequest) -> List[tuple[str, str, bool]]:
+        trajectory: List[tuple[str, str, bool]] = []
+
+        for step in request.steps:
+            trajectory.append(("QUERY", step.query, step.diagnosable))
+            trajectory.append(("ACTION", str(step.answer["action"]), step.diagnosable))
+            if step.diagnosable and step.memory_update is not None:
+                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.diagnosable))
+
+        return trajectory
 
     def _find_running_step(
         self,

@@ -75,7 +75,7 @@ class RecoveryCoaching(BaseCoach):
                 task_description=stage_description,
                 instruction=request.steps[0].query,
                 memory=request.steps[0].memory,
-                trajectory=self._build_recovery_trajectory(request),
+                trajectory=self._get_interaction_history(request),
                 id=0,
             )
             callback = self._on_injection_diagnostic
@@ -111,20 +111,6 @@ class RecoveryCoaching(BaseCoach):
         self.current_payload = payload
         self.shared_state.submit(payload, callback=callback)
         return True
-
-    def _build_recovery_trajectory(
-        self,
-        request: CoachingRequest,
-    ) -> List[tuple[str, str, bool]]:
-        trajectory: List[tuple[str, str, bool]] = []
-
-        for step in request.steps:
-            trajectory.append(("QUERY", step.query, step.in_current_stage))
-            trajectory.append(("ACTION", str(step.answer["action"]), step.in_current_stage))
-            if step.in_current_stage and step.memory_update is not None:
-                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.in_current_stage))
-
-        return trajectory
 
     def _get_injection_target_step(
         self,
@@ -296,6 +282,8 @@ class RecoveryCoaching(BaseCoach):
                 fixed_node=fixed_node,
                 traj_solved=len(to_remove) + 1,
                 main=main,
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
             ),
             to_remove,
         )

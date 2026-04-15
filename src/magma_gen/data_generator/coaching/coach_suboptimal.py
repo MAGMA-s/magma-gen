@@ -42,7 +42,7 @@ class SuboptimalCoaching(BaseCoach):
             task_description=enriched_task_description,
             stage_instruction=request.steps[0].query,
             stage_memory=request.steps[0].memory,
-            trajectory=self._format_trajectory(request),
+            trajectory=self._get_interaction_history(request),
             dual_mode=isinstance(request.terminal_node, CommanderNode),
             id=0
         )
@@ -50,17 +50,6 @@ class SuboptimalCoaching(BaseCoach):
         self.current_request_node_id = request.terminal_node.get_id()
         self.shared_state.submit(payload, callback=self._on_task_diagnostic)
         return True
-
-    def _format_trajectory(self, request: CoachingRequest) -> List[tuple[str, str, bool]]:
-        trajectory: List[tuple[str, str, bool]] = []
-
-        for step in request.steps:
-            trajectory.append(("QUERY", step.query, step.in_current_stage))
-            trajectory.append(("ACTION", str(step.answer['action']), step.in_current_stage))
-            if step.in_current_stage and step.memory_update is not None:
-                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.in_current_stage))
-
-        return trajectory
     
     def _on_task_diagnostic(self, fut : Future):
         i, list_messages = fut.result()
@@ -165,6 +154,8 @@ class SuboptimalCoaching(BaseCoach):
                     answer=new_answer,
                     anchor=ReinjectionAnchor.FIXED_NODE,
                 ),
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
             ),
             to_remove
         )

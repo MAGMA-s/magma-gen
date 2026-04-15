@@ -252,7 +252,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
         )
         
         pend_update.parent.add_child(memorizer_node)
-        memorizer_node.mark_as_coached()
+        memorizer_node.mark_created_by_coaching("system:clean_memory")
         _situation = pend_update.future_situation.mix_with(
             new_memory=maj_mem,
             new_history=pend_update.history

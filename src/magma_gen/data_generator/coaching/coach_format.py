@@ -122,6 +122,8 @@ class FormatCoaching(BaseCoach):
                     answer=parsed_answer,
                     anchor=ReinjectionAnchor.FIXED_NODE,
                 ),
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
             ),
             to_remove,
         )

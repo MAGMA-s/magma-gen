@@ -690,6 +690,8 @@ def test_debug_runner_executes_format_case_and_collects_trace() -> None:
         "say": "new-say",
         "action": {},
     }
+    assert result.fixed_answers[0].coaching_type == "format_error:format_fix"
+    assert result.fixed_answers[0].applies_trajectory_diagnostic is False
 
 
 def test_debug_runner_executes_failure_case_with_fix_and_recovery_payloads() -> None:
@@ -725,6 +727,8 @@ def test_debug_runner_executes_failure_case_with_fix_and_recovery_payloads() -> 
         "error": "The tool call was invalid.",
         "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
     }
+    assert result.fixed_answers[0].coaching_type == "failure:bad_call_fix_with_recovery"
+    assert result.fixed_answers[0].applies_trajectory_diagnostic is False
 
 
 def test_debug_runner_failure_diagnostic_trace_includes_queries() -> None:
@@ -769,6 +773,8 @@ def test_debug_runner_suboptimal_diagnostic_reinjects_selected_step() -> None:
         "say": "fixed-say",
         "action": {"name": "take", "arguments": {"target": "cube"}},
     }
+    assert result.fixed_answers[0].coaching_type == "finish_suboptimal:generic_divergence"
+    assert result.fixed_answers[0].applies_trajectory_diagnostic is True
 
 
 def test_debug_runner_text_only_failure_uses_text_constraints_as_memory_for_single_agent() -> None:

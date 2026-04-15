@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from __future__ import annotations
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import defaultdict
 
 from magma_core.base.data_structures import Situation, CommanderAnswer, BadCommanderAnswer
@@ -49,15 +49,37 @@ class NodeResult:
     def to_dict(self):
         return {f"stage_{k}":v.to_dict() for k,v in self.stage_stats.items()}
 
+
+@dataclass
+class NodeCoachingInfo:
+    type_coaching: Optional[str] = None
+    diagnosed_as_faulty: bool = False
+    diagnostic_types: List[str] = field(default_factory=list)
+    trajectory_diagnostic_applied: bool = False
+
+    def add_diagnostic_type(self, diagnostic_type: str) -> None:
+        if diagnostic_type not in self.diagnostic_types:
+            self.diagnostic_types.append(diagnostic_type)
+
+    def to_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
+        return {
+            "type_coaching": self.type_coaching,
+            "diagnosed_as_faulty": self.diagnosed_as_faulty,
+            "diagnostic_types": self.diagnostic_types.copy(),
+            "trajectory_diagnostic_applied": self.trajectory_diagnostic_applied,
+        }
+
 class Node(ABC):
 
     coaching_attempt_ids: set[int]
+    coaching: NodeCoachingInfo
 
     def __init__(self) -> None:
         # Each node keeps the ids of the coaching attempts that created or
         # materially altered it. Successful descendants can then attribute the
         # later stage completion back to the right coaching attempt.
         self.coaching_attempt_ids = set()
+        self.coaching = NodeCoachingInfo()
 
     @abstractmethod
     def add_child(self, node : Node):
@@ -97,6 +119,32 @@ class Node(ABC):
 
     def get_coaching_attempt_ids(self) -> set[int]:
         return self.coaching_attempt_ids.copy()
+
+    def get_coaching_info(self) -> NodeCoachingInfo:
+        return self.coaching
+
+    def get_coaching_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
+        return self.coaching.to_dict()
+
+    def mark_created_by_coaching(self, coaching_type: str) -> None:
+        self.coaching.type_coaching = coaching_type
+
+    def is_generated_by_coaching(self) -> bool:
+        return self.coaching.type_coaching is not None
+
+    def mark_diagnosed_as_faulty(self, diagnostic_type: str) -> None:
+        self.coaching.diagnosed_as_faulty = True
+        self.coaching.add_diagnostic_type(diagnostic_type)
+
+    def mark_trajectory_diagnostic_applied(self) -> None:
+        self.coaching.trajectory_diagnostic_applied = True
+
+    def has_trajectory_diagnostic_applied(self) -> bool:
+        return self.coaching.trajectory_diagnostic_applied
+
+    def inherit_trajectory_diagnostic_applied(self, source: "Node") -> None:
+        if source.has_trajectory_diagnostic_applied():
+            self.mark_trajectory_diagnostic_applied()
         
 class RunningNode(Node):
     id : int
@@ -109,7 +157,6 @@ class RunningNode(Node):
     stage_end : int #0 not a stage ending node - 1 non-optimal ending - 2 optimal - 3 additional - -1 error ending
     planning_error : Optional[RunningNode] # Will point to the first ever planning error encountered. None otherwise
     stage_id : int
-    coached_node : bool
     step_summary: Optional[StepStatusSummary]
 
     def __init__(
@@ -123,7 +170,6 @@ class RunningNode(Node):
         self.stage_end = 0
         self.stage_id = stage_id
         self.planning_error = None
-        self.coached_node = False
         self.step_summary = None
         
     def get_stage_id(self) -> int:
@@ -150,8 +196,12 @@ class RunningNode(Node):
     def mark_as_additional(self):
         self.stage_end = 3
 
+    @property
+    def coached_node(self) -> bool:
+        return self.is_generated_by_coaching()
+
     def mark_as_special(self):
-        self.coached_node = True
+        self.mark_created_by_coaching("legacy:special")
 
     def set_step_summary(self, step_summary: StepStatusSummary):
         self.step_summary = step_summary

@@ -66,7 +66,8 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
 
             max_score = max(scores)
 
-            if (len(data["answers"]) == 1 and data["answers"][0]["is_coached"]):
+            coaching = data["answers"][0].get("coaching", {}) if len(data["answers"]) == 1 else {}
+            if len(data["answers"]) == 1 and coaching.get("type_coaching") is not None:
                 # Edge case with coached data
                 new = self._randomize_situation(config['tools'], data['situation'],data["answers"][0]["data"])
                 out.extend(new)

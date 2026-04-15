@@ -119,7 +119,7 @@ class FailureCoaching(BaseCoach):
             task_description=stage_description,
             original_instruction=request.steps[0].query,
             original_memory=request.steps[0].memory,
-            trajectory=self._build_failure_trajectory(request),
+            trajectory=self._get_interaction_history(request),
             dual_mode=False,
             id=0,
         )
@@ -128,19 +128,6 @@ class FailureCoaching(BaseCoach):
         self.current_payload = payload
         self.shared_state.submit(payload, callback=self._on_action_diagnostic)
         return True
-
-    
-
-    def _build_failure_trajectory(self, request: CoachingRequest) -> List[tuple[str, str, bool]]:
-        trajectory: List[tuple[str, str, bool]] = []
-
-        for step in request.steps:
-            trajectory.append(("QUERY", step.query, step.in_current_stage))
-            trajectory.append(("ACTION", str(step.answer["action"]), step.in_current_stage))
-            if step.in_current_stage and step.memory_update is not None:
-                trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.in_current_stage))
-
-        return trajectory
 
     def _get_generic_failure_target_step(
         self,
@@ -268,6 +255,8 @@ class FailureCoaching(BaseCoach):
                     },
                     anchor=ReinjectionAnchor.FIXED_NODE,
                 ),
+                coaching_type=request.coaching_type,
+                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
             ),
             to_remove
         )

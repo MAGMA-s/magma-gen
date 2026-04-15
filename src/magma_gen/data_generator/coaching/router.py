@@ -13,6 +13,7 @@ from .coach_structure import (
     CoachingTerminalEvent,
     RepairFocus,
     TrajectoryStep,
+    is_trajectory_diagnostic_focus,
 )
 
 class CoachingRouter:
@@ -32,13 +33,7 @@ class CoachingRouter:
     ) -> List[CoachingRequest]:
         stage_id = terminal_node.get_stage_id()
 
-        if terminal_node.coached_node:
-            self.logger.info(
-                "Skipping coaching request for node=%d stage=%d because it already comes from coaching",
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
+        ## Trajectory Building and safety
 
         if self._is_composite_stage(stage_id):
             self.logger.info(
@@ -65,20 +60,32 @@ class CoachingRouter:
             )
             return []
 
+        steps = self._get_diagnosable_steps(steps)
+        if len(steps) == 0:
+            self.logger.info(
+                (
+                    "Skipping coaching request for node=%d stage=%d because the remaining current-stage "
+                    "trajectory is empty after applying previous diagnostic boundaries"
+                ),
+                terminal_node.get_id(),
+                stage_id,
+            )
+            return []
+        
+        ## Determining the request type
+
         requests: List[CoachingRequest] = []
         sanitized_errors = [
             desc.strip() for desc in (error_descriptions or []) if desc and desc.strip()
         ]
-        traj_id = [step.node.get_id() for step in steps if step.in_current_stage]
-        for focus, target_node in self._diagnose(steps, terminal_event):
-            if not self._is_supported(terminal_event, focus):
-                self.logger.info(
-                    "Skipping coaching request for node=%d stage=%d because event=%s focus=%s is not implemented yet",
-                    terminal_node.get_id(),
-                    stage_id,
-                    terminal_event.value,
-                    focus.value,
-                )
+        traj_id = self._build_request_traj_id(steps)
+        for focus, target_node in self._select_candidates(steps, terminal_event):
+            if not self._should_keep_request_candidate(
+                terminal_node=terminal_node,
+                diagnosable_steps=steps,
+                terminal_event=terminal_event,
+                focus=focus
+            ):
                 continue
 
             requests.append(
@@ -103,14 +110,6 @@ class CoachingRouter:
     ) -> List[CoachingRequest]:
         stage_id = terminal_node.get_stage_id()
 
-        if terminal_node.coached_node:
-            self.logger.info(
-                "Skipping format coaching request for node=%d stage=%d because it already comes from coaching",
-                terminal_node.get_id(),
-                stage_id,
-            )
-            return []
-
         invalid_answer = terminal_node.get_data().get("bad_answer")
         if invalid_answer is None:
             self.logger.info(
@@ -127,7 +126,7 @@ class CoachingRouter:
                 terminal_node=terminal_node,
                 target_node=terminal_node,
                 stage_id=stage_id,
-                traj_id=self._build_format_traj_id(terminal_node),
+                traj_id=[terminal_node.get_id()],
                 steps=[],
                 status_dict=None,
                 error_descriptions=[],
@@ -156,6 +155,74 @@ class CoachingRouter:
             return self._extract_commander_steps(terminal_node)
         return self._extract_agent_steps(terminal_node)
 
+    def _get_diagnosable_steps(self, steps: List[TrajectoryStep]) -> List[TrajectoryStep]:
+        return [step for step in steps if step.diagnosable]
+
+    def _build_request_traj_id(self, steps: List[TrajectoryStep]) -> List[int]:
+        return [step.node.get_id() for step in steps if step.in_current_stage]
+
+    def _compute_effective_traj_size_from_nodes(self, traj_nodes: List[RunningNode]) -> int:
+        if len(traj_nodes) == 0:
+            return 0
+
+        boundary_idx: Optional[int] = None
+        for idx, node in enumerate(traj_nodes):
+            if node.has_trajectory_diagnostic_applied():
+                boundary_idx = idx
+
+        if boundary_idx is None:
+            return len(traj_nodes)
+        return len(traj_nodes[boundary_idx + 1 :])
+
+    def _should_keep_request_candidate(
+        self,
+        *,
+        terminal_node: Union[CommanderNode, AgentNode],
+        diagnosable_steps: List[TrajectoryStep],
+        terminal_event: CoachingTerminalEvent,
+        focus: RepairFocus
+    ) -> bool:
+        diagnosable_nb = len(diagnosable_steps)
+        if diagnosable_nb <= 1:
+            # Terminal node already coached
+            if terminal_node.is_generated_by_coaching():
+                self.logger.info(
+                    (
+                        "Skipping coaching request for node=%d stage=%d because the terminal node already "
+                        "comes from coaching and only %d effective step remains"
+                    ),
+                    terminal_node.get_id(),
+                    terminal_node.get_stage_id(),
+                    diagnosable_nb,
+                )
+                return False
+            
+            # Want to do a diagnostic on a 1-lenght trajectory
+            if is_trajectory_diagnostic_focus(terminal_event, focus):
+                self.logger.info(
+                    (
+                        "Skipping coaching request for node=%d stage=%d because a previous trajectory "
+                        "diagnostic already consumed the prefix and only %d diagnosticable step remains"
+                    ),
+                    terminal_node.get_id(),
+                    terminal_node.get_stage_id(),
+                    diagnosable_nb,
+                )
+                return False
+
+        # Safety guard
+        if not self._is_supported(terminal_event, focus):
+            self.logger.info(
+                "Skipping coaching request for node=%d stage=%d because event=%s focus=%s is not yet supported",
+                terminal_node.get_id(),
+                terminal_node.get_stage_id(),
+                terminal_event.value,
+                focus.value,
+            )
+            return False
+
+        return True
+    
     ## Extract TrajectorySteps
 
     # The goal is to extract the trajectory from the last user instruction.
@@ -169,12 +236,18 @@ class CoachingRouter:
         terminal_node: AgentNode
     ) -> Optional[List[TrajectoryStep]]:
         steps: List[TrajectoryStep] = []
-        cur_stage = True
+        diagnosable = True
+        current_stage = True
         current: Optional[AgentNode] = terminal_node
         while current is not None:
             situ_parent = current.get_parent()
+
             if current.step_summary is None:
                 return None
+            
+            if current.has_trajectory_diagnostic_applied():
+                diagnosable = False
+            
             steps.insert(
                 0,
                 TrajectoryStep(
@@ -183,7 +256,8 @@ class CoachingRouter:
                     answer=current.get_data(),
                     memory=situ_parent.get_situation().memory.copy(),
                     memory_update=None,
-                    in_current_stage=cur_stage,
+                    diagnosable=diagnosable,
+                    in_current_stage=current_stage
                 ),
             )
 
@@ -194,7 +268,8 @@ class CoachingRouter:
             if parent.stage_end != 0:
                 if not self._is_linked_to_prev(current.get_stage_id()):
                     break
-                cur_stage = False
+                diagnosable = False
+                current_stage = False
             current = parent
 
         return steps
@@ -205,7 +280,7 @@ class CoachingRouter:
     ) -> Optional[List[TrajectoryStep]]:
         steps: List[TrajectoryStep] = []
         cur_stage = True
-
+        raise NotImplementedError()
         current: Optional[CommanderNode] = terminal_node
         while current is not None:
             situ_parent = current.get_parent()
@@ -240,41 +315,42 @@ class CoachingRouter:
     def _is_single_tool_trajectory(self, steps: List[TrajectoryStep]) -> bool:
         return all(step.get_step_summary().is_single_tool() for step in steps)
 
-    def _diagnose(
+    def _select_candidates(
         self,
         steps: List[TrajectoryStep],
         terminal_event: CoachingTerminalEvent,
     ) -> List[Tuple[RepairFocus, Node]]:
         """
-        Build a list of repair focus, each associated with a node.
-        This is where we decide the "sub-type" of failure we are aiming to.
+        Build the ordered coaching candidates for the remaining current-stage
+        suffix. Candidate selection stays here so the rest of the router can
+        apply a single centralized policy on top of it.
         """
-        current_stage_steps = [step for step in steps if step.in_current_stage]
-        if len(current_stage_steps) == 0:
-            raise RuntimeError("Trying to diagnose an empty current-stage trajectory")
+        if len(steps) == 0:
+            return []
 
-        terminal_step = current_stage_steps[-1]
+        terminal_step = steps[-1]
         stage_description = self._get_stage_description(terminal_step.node.get_stage_id())
 
         if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
             # If we fail on a text-only stage
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
         
-        planner_focus, planner_target = self._get_planner_error_focus(current_stage_steps, terminal_event)
+        planner_focus, planner_target = self._get_planner_error_focus(steps, terminal_event)
         if planner_focus is not None and planner_target is not None:
-            return [(planner_focus, planner_target)]
+            return [(planner_focus, planner_target)] # Est-ce qu'une fois corrigé on fait la suite quand meme?
         
-        if terminal_event == CoachingTerminalEvent.FAILURE and len(current_stage_steps) == 1:
-            return [(RepairFocus.BAD_CALL_FIX, current_stage_steps[0].node)]
+        if terminal_event == CoachingTerminalEvent.FAILURE and len(steps) == 1:
+            if terminal_step.get_step_summary().get_single_error_flag() == ToolErrorFlag.BAD_CALL:
+                return [(RepairFocus.BAD_CALL_FIX, steps[0].node)]
         
-        bad_call_focus, bad_call_target = self._get_bad_call_focus(current_stage_steps, terminal_event)
+        bad_call_focus, bad_call_target = self._get_bad_call_focus(steps, terminal_event)
         if bad_call_focus is not None and bad_call_target is not None:
             return [(bad_call_focus, bad_call_target)]
 
         if terminal_event == CoachingTerminalEvent.NO_ACTION:
             return [(RepairFocus.MISSING_ACTION_FIX, terminal_step.node)]
 
-        injection_focus, injection_target = self._get_injection_focus(current_stage_steps)
+        injection_focus, injection_target = self._get_injection_focus(steps)
         if injection_focus is not None and injection_target is not None:
             return [(injection_focus, injection_target)]
 
@@ -385,19 +461,3 @@ class CoachingRouter:
             }
 
         return True
-
-    def _build_format_traj_id(
-        self,
-        terminal_node: Union[CommanderNode, AgentNode],
-    ) -> List[int]:
-        current = terminal_node
-        traj = [current.get_id()]
-        parent = current.get_last_commander_parent()
-        while parent is not None:
-            if parent.stage_end != 0:
-                if not self._is_linked_to_prev(current.get_stage_id()):
-                    break
-            traj.insert(0, parent.get_id())
-            current = parent
-            parent = current.get_last_commander_parent()
-        return traj
