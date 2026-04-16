@@ -17,9 +17,10 @@ from ..data_generator.managers.single_agent import SingleAgentManager, SingleGra
 from ..task_generator import TaskGenerator
 
 from magma_core.base.envs import DefaultEnv
-from magma_core.configs import MAGMAConfig
-from magma_core.workers import LMWorker
+from magma_core.configs import BackendConfig, MAGMAConfig
+from magma_core.workers import LMWorkerPool
 from magma_core.base.data_structures import CommanderAnswer
+
 
 class GenerationRunner(ABC):
 
@@ -66,17 +67,25 @@ class GenerationRunner(ABC):
 
         self.task_generator = TaskGenerator()
 
-        #hardcoded for now
-        # TODO: make a meta-worker which can allows multiple worker instance and queue in parrallel
-        k = list(config.backends.keys())[0]
-        self.progress_logger.info(
-            "RUN | worker=%s | mode=%s | branches=%d | max_launch_per_stage=%d",
-            config.backends[k].endpoint,
-            config.generate["mode"],
-            config.generate["nb_branch"],
-            config.generate["max_start_per_stage"],
-        )
-        worker = LMWorker(config.backends[k])
+        endpoints = [backend.endpoint for backend in config.backends.values()]
+        if len(endpoints) == 1:
+            self.progress_logger.info(
+                "RUN | worker=%s | mode=%s | branches=%d | max_launch_per_stage=%d",
+                endpoints[0],
+                config.generate["mode"],
+                config.generate["nb_branch"],
+                config.generate["max_start_per_stage"],
+            )
+        else:
+            self.progress_logger.info(
+                "RUN | worker=%s | backends=%d | mode=%s | branches=%d | max_launch_per_stage=%d",
+                endpoints,
+                len(endpoints),
+                config.generate["mode"],
+                config.generate["nb_branch"],
+                config.generate["max_start_per_stage"],
+            )
+        worker = LMWorkerPool(config.backends)
 
         self.counter_manager = CounterManager(
             nb_branch=config.generate["nb_branch"],

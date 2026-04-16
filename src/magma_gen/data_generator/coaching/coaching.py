@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_gen.data_generator.data_graph import FixedAnswer
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
@@ -34,7 +34,7 @@ class CoachingManager():
     format_coach : FormatCoaching
     active : bool
 
-    def __init__(self, ollama_worker : LMWorker) -> None:
+    def __init__(self, ollama_worker : LMWorker | LMWorkerPool) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
         self.bad_call_coach = BadCallCoaching(self.shared_state)
         self.suboptimal_coach = SuboptimalCoaching(self.shared_state)

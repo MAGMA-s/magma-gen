@@ -10,10 +10,24 @@ import argparse
 import os
 from pathlib import Path
 import shutil
-from typing import Optional
+from typing import List, Optional
 
 from magma_core.utils.text_utils import auto_cast
 from magma_core.configs import MAGMAConfig
+
+
+def _normalize_backend_instances(raw_backends: Optional[List[str]]) -> List[str]:
+    if raw_backends is None:
+        return []
+
+    out = []
+    for backend in raw_backends:
+        out.extend(
+            name.strip()
+            for name in backend.split(",")
+            if name.strip()
+        )
+    return out
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Launch Magma Training Dual Training")
@@ -93,7 +107,8 @@ def parse_args():
     parser.add_argument(
         "--backends_instance", '-bi',
         type=str,
-        help="Which backend instance are set to active"
+        nargs="+",
+        help="Which backend instances are set to active"
     )
     parser.add_argument(
         "--magma_agent_address", '-mas',
@@ -167,11 +182,9 @@ def build_generate_override_from_cli(args) -> dict:
         override_dict["generate"] = generate_override
 
     # Backend selection
-    if args.backends_instance is not None:
-        if isinstance(args.backends_instance, list):
-            override_dict["active_backends"] = args.backends_instance
-        else:
-            override_dict["active_backends"] = [args.backends_instance]
+    active_backends = _normalize_backend_instances(args.backends_instance)
+    if active_backends:
+        override_dict["active_backends"] = active_backends
 
     # Server override
     if args.magma_agent_address is not None:

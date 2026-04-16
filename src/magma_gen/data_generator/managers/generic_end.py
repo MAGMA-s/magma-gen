@@ -17,7 +17,7 @@ from magma_core.base.data_structures import (
      ToolStatus, StageSuccess, StageState, ToolErrorFlag,
       UserInstruction,  StatusReturn, EmptyInstruction
 )
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.protocol.payload.user_sim_payload import SimulateUserPayload
 
 # Hardcoded V1 limits until the coaching budget is promoted to the public
@@ -35,7 +35,7 @@ class CompletionEvent:
 
 class BaseNodeEndManager(ABC):
 
-    worker : LMWorker
+    worker : LMWorker | LMWorkerPool
     coaching_manager : Optional[CoachingManager]
     graph_manager : BaseGraphManager
     counter_manager : CounterManager
@@ -43,7 +43,7 @@ class BaseNodeEndManager(ABC):
     progress_logger : logging.Logger
     completion_events : List[CompletionEvent]
 
-    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : LMWorker, counter_manager : CounterManager) -> None:
+    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : LMWorker | LMWorkerPool, counter_manager : CounterManager) -> None:
         self.worker = ollama_worker
         self.coaching_manager = coaching_manager
         self.graph_manager = graph_manager

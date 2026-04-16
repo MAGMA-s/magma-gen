@@ -16,7 +16,7 @@ from magma_core.base.data_structures import (
 from magma_core.base.envs import DefaultEnv
 from magma_core.base.executor import ToolsBaseExecutor
 from magma_core.protocol.payload.user_sim_payload import JudgePayload
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.utils.global_utils import add_batch_dim, batch_set_value
 
 from .env_execution_manager import EnvExecutionManager
@@ -41,7 +41,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
     def __init__(
             self,
-            ollama_worker : LMWorker,
+            ollama_worker : LMWorker | LMWorkerPool,
             planner_endpoint : str,
             nb_env : int = 128,
             gui : bool = False,

@@ -6,7 +6,7 @@ import threading, logging
 import json
 
 from magma_core.protocol.payload import BasePayload
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
@@ -21,9 +21,9 @@ class SharedCoachingState:
 
     shared_thread_lock = threading.Lock()
 
-    worker : LMWorker
+    worker : LMWorker | LMWorkerPool
 
-    def __init__(self, worker : LMWorker) -> None:
+    def __init__(self, worker : LMWorker | LMWorkerPool) -> None:
         self.waiting_answer = []
         self.waiting_trajectory = []
         self.worker = worker

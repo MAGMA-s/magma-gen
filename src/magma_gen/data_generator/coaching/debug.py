@@ -122,6 +122,8 @@ class TracingLMWorker(LMWorker):
         self.logger = logging.getLogger("WORKER.DEBUG")
         self.thread = threading.Thread(target=self._periodic_call, daemon=True)
         self.thread_running = False
+        self._thread_start_lock = threading.Lock()
+        self._thread_started = False
         self._trace_lock = threading.Lock()
         self._callback_lock = threading.Lock()
         self._traces: List[WorkerTrace] = []
