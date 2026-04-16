@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 import threading, logging
 import json
 
 from magma_core.protocol.payload import BasePayload
 from magma_core.workers import LMWorker
 from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection
+from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
+from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 
-from .coach_structure import CoachingRequest, TrajectoryStep
+from .coach_structure import CoachingRequest, TrajectoryStep, is_trajectory_diagnostic_focus
 
 class SharedCoachingState:
 
@@ -184,7 +186,7 @@ class BaseCoach():
     def _require_selected_fixed_node(
         self,
         request: CoachingRequest,
-        selected_node,
+        selected_node : Union[AgentNode, CommanderNode],
     ):
         if selected_node is None:
             raise RuntimeError(
@@ -316,22 +318,25 @@ class BaseCoach():
         self,
         request: CoachingRequest,
         *,
-        fixed_node,
+        fixed_node: Union[AgentNode, CommanderNode],
         main: Optional[NodeInjection],
         extras: Optional[List[NodeInjection]] = None,
         history_node_id: Optional[int] = None,
     ) -> tuple[int, int]:
         waitings = self.shared_state.get_waiting_ids_view()
-        to_remove = [
-            waiting
-            for waiting in waitings
-            if (
-                waiting.terminal_node.get_id() == request.terminal_node.get_id()
-                and waiting.target_node.get_id() == request.target_node.get_id()
-                and waiting.focus == request.focus
-                and waiting.terminal_event == request.terminal_event
-            )
-        ]
+        to_remove = []
+
+        for waiting_traj in waitings:
+            if fixed_node.get_id() in waiting_traj.traj_id:
+                # Case 1 : We fixed a node and this node was already present into the diagnostic 
+                if is_trajectory_diagnostic_focus(waiting_traj.terminal_event, waiting_traj.focus):
+                    to_remove.append(waiting_traj)
+                
+                # Case 2 : We fixed the same targeted node by the coaching request.
+                elif fixed_node.get_id() == waiting_traj.target_node.get_id():
+                    to_remove.append(waiting_traj)
+
+
         self.shared_state.add_fixed_answer(
             FixedAnswer(
                 fixed_node=fixed_node,

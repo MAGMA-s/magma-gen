@@ -118,22 +118,33 @@ def _summarize_answer(answer: Any) -> str:
 def _normalize_coaching_flags(flags: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "type_coaching": flags.get("type_coaching"),
+        "coaching_role": flags.get("coaching_role"),
         "diagnosed_as_faulty": bool(flags.get("diagnosed_as_faulty", False)),
         "diagnostic_types": list(flags.get("diagnostic_types", [])),
         "trajectory_diagnostic_applied": bool(flags.get("trajectory_diagnostic_applied", False)),
+        "coaching_attempt_ids": list(flags.get("coaching_attempt_ids", [])),
     }
 
 
 def _get_node_coaching_flags(node) -> Dict[str, Any]:
-    return _normalize_coaching_flags(node.get_coaching_dict())
+    coaching_info = node.get_coaching_info()
+    return _normalize_coaching_flags(
+        {
+            **node.get_coaching_dict(),
+            "coaching_role": coaching_info.coaching_role,
+            "coaching_attempt_ids": sorted(node.get_coaching_attempt_ids()),
+        }
+    )
 
 
 def _has_visible_coaching_flags(flags: Dict[str, Any]) -> bool:
     return (
         flags["type_coaching"] is not None
+        or flags["coaching_role"] is not None
         or flags["diagnosed_as_faulty"]
         or len(flags["diagnostic_types"]) > 0
         or flags["trajectory_diagnostic_applied"]
+        or len(flags["coaching_attempt_ids"]) > 0
     )
 
 
@@ -141,12 +152,16 @@ def _format_coaching_flags(flags: Dict[str, Any]) -> str:
     parts = []
     if flags["type_coaching"] is not None:
         parts.append(f"created={flags['type_coaching']}")
+    if flags["coaching_role"] is not None:
+        parts.append(f"role={flags['coaching_role']}")
     if flags["diagnosed_as_faulty"]:
         parts.append("faulty=yes")
     if len(flags["diagnostic_types"]) > 0:
         parts.append(f"diag_types={_format_json_inline(flags['diagnostic_types'])}")
     if flags["trajectory_diagnostic_applied"]:
         parts.append("traj_diag=yes")
+    if len(flags["coaching_attempt_ids"]) > 0:
+        parts.append(f"attempt_ids={_format_json_inline(flags['coaching_attempt_ids'])}")
     if len(parts) == 0:
         return "none"
     return " | ".join(parts)
@@ -169,12 +184,14 @@ def _project_created_node_flags(answer, injection) -> Dict[str, Any]:
     projected_fixed = _project_fixed_node_flags(answer)
     return {
         "type_coaching": answer.coaching_type or "legacy:reinjected",
+        "coaching_role": injection.anchor.value,
         "diagnosed_as_faulty": False,
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": (
             injection.anchor == ReinjectionAnchor.FIXED_NODE
             and projected_fixed["trajectory_diagnostic_applied"]
         ),
+        "coaching_attempt_ids": [],
     }
 
 

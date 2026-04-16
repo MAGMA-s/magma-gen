@@ -13,8 +13,8 @@ from magma_core.base.data_structures import (
     ToolErrorFlag,
     UserInstruction,
 )
-from magma_gen.data_generator.coaching.debug import CoachingDebugCase, DebugNodeCoachingState, CoachingTerminalEvent
-from magma_gen.data_generator.coaching.debug import CoachingDebugCase
+from magma_gen.data_generator.coaching.coach_structure import CoachingTerminalEvent
+from magma_gen.data_generator.coaching.debug import CoachingDebugCase, DebugNodeCoachingState
 from magma_gen.data_generator.data_graph import StepStatusSummary
 from magma_gen.data_generator.data_graph.single_agent_node import (
     AgentNode,
@@ -168,6 +168,34 @@ def _append_step(
     )
     node.add_child(next_situation)
     return node, next_situation
+
+
+def _mark_as_previously_diagnosed(
+    node: AgentNode,
+    coaching_type: str,
+    *,
+    faulty: bool = True,
+    trajectory_diagnostic_applied: bool = False,
+) -> DebugNodeCoachingState:
+    return DebugNodeCoachingState(
+        node_id=node.get_id(),
+        diagnostic_types=[coaching_type],
+        diagnosed_as_faulty=faulty,
+        trajectory_diagnostic_applied=trajectory_diagnostic_applied,
+    )
+
+
+def _mark_as_previously_coached(
+    node: AgentNode,
+    coaching_type: str,
+    *,
+    node_role: str = "fixed_node",
+) -> DebugNodeCoachingState:
+    return DebugNodeCoachingState(
+        node_id=node.get_id(),
+        created_by_coaching=coaching_type,
+        created_node_role=node_role,
+    )
 
 
 def format_single_bad_action() -> CoachingDebugCase:
@@ -326,6 +354,103 @@ def failure_wrong_cube_in_right_box() -> CoachingDebugCase:
     )
 
 
+def failure_wrong_cube_after_previous_diagnostic() -> CoachingDebugCase:
+    # Same generic-divergence failure as above, but the prefix of the
+    # trajectory has already been diagnosed.
+    root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
+
+    wrong_take_node, after_wrong_take = _append_step(
+        root,
+        node_id=1,
+        think="I will grab the blue cube first.",
+        say="I am taking the blue cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "blue_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The blue cube is now in hand.",
+    )
+    if after_wrong_take is None:
+        raise RuntimeError("after_wrong_take should exist in failure_wrong_cube_after_previous_diagnostic")
+
+    wrong_put_node, _ = _append_step(
+        after_wrong_take,
+        node_id=2,
+        think="Now I can place it in the red box.",
+        say="I am sending the held cube to the red box.",
+        action={"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=wrong_put_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "A previous generic-difference diagnostic already covered the wrong take, but the remaining suffix still fails.",
+            "previous_tool_call": {"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        },
+        initial_node_coaching=[
+            _mark_as_previously_diagnosed(
+                wrong_take_node,
+                "failure:generic_divergence",
+                trajectory_diagnostic_applied=True,
+            )
+        ],
+    )
+
+
+def failure_wrong_cube_after_previous_reinjection() -> CoachingDebugCase:
+    # Prefix already contains a node created by a prior coaching attempt.
+    root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
+
+    coached_take_node, after_wrong_take = _append_step(
+        root,
+        node_id=1,
+        think="I will grab the blue cube first.",
+        say="I am taking the blue cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "blue_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The blue cube is now in hand.",
+    )
+    if after_wrong_take is None:
+        raise RuntimeError("after_wrong_take should exist in failure_wrong_cube_after_previous_reinjection")
+
+    wrong_put_node, _ = _append_step(
+        after_wrong_take,
+        node_id=2,
+        think="Now I can place it in the red box.",
+        say="I am sending the held cube to the red box.",
+        action={"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=wrong_put_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The current failure happens after a previously reinjected prefix node.",
+            "previous_tool_call": {"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        },
+        initial_node_coaching=[
+            _mark_as_previously_coached(
+                coached_take_node,
+                "failure:generic_divergence",
+                node_role="fixed_node",
+            )
+        ],
+    )
+
+
 def suboptimal_fetch_take_take_put() -> CoachingDebugCase:
     # Suboptimal trajectory:
     # fetch -> take -> take -> put
@@ -398,6 +523,76 @@ def suboptimal_fetch_take_take_put() -> CoachingDebugCase:
     )
 
 
+def suboptimal_fetch_take_take_put_after_previous_diagnostic() -> CoachingDebugCase:
+    # Successful but still suboptimal, with an earlier suboptimal diagnostic
+    # already applied on the first half of the trajectory.
+    root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
+
+    fetch_node, after_fetch = _append_step(
+        root,
+        node_id=1,
+        think="I should inspect the visible objects first.",
+        say="Let me check the remaining cubes.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query={"infos": "The red cube is visible on the table."},
+    )
+    if after_fetch is None:
+        raise RuntimeError("after_fetch should exist in suboptimal_fetch_take_take_put_after_previous_diagnostic")
+
+    take_node, after_first_take = _append_step(
+        after_fetch,
+        node_id=2,
+        think="I should grab the red cube.",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The red cube is now in hand.",
+    )
+    if after_first_take is None:
+        raise RuntimeError("after_first_take should exist in suboptimal_fetch_take_take_put_after_previous_diagnostic")
+
+    redundant_take_node, after_second_take = _append_step(
+        after_first_take,
+        node_id=3,
+        think="I should make sure I really took it.",
+        say="I am taking the red cube again.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The red cube is now in hand.",
+    )
+    if after_second_take is None:
+        raise RuntimeError("after_second_take should exist in suboptimal_fetch_take_take_put_after_previous_diagnostic")
+
+    put_node, _ = _append_step(
+        after_second_take,
+        node_id=4,
+        think="Now I can place it in the red box.",
+        say="I am sending the red cube to the red box.",
+        action={"name": "send_object_to_box", "arguments": {"destination_color": "red"}},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FINISH,
+            stage_state=StageState.ACCEPTABLE,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=put_node,
+        terminal_event=CoachingTerminalEvent.FINISH_SUBOPTIMAL,
+        initial_node_coaching=[
+            _mark_as_previously_diagnosed(
+                take_node,
+                "finish_suboptimal:generic_divergence",
+                trajectory_diagnostic_applied=True,
+            )
+        ],
+    )
+
+
 def no_action_after_bad_call() -> CoachingDebugCase:
     # Failure-ish conversational case:
     # fetch -> bad take -> answer({})
@@ -450,6 +645,76 @@ def no_action_after_bad_call() -> CoachingDebugCase:
             "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "wrong_cube_id"}},
         },
         error_descriptions=["The grab tool rejected the provided item id."],
+    )
+
+
+def failure_bad_call_after_previous_bad_call_recovery() -> CoachingDebugCase:
+    # The prefix already contains a handled bad call and a recovery node
+    # created by coaching. A later bad call should still be coachable.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
+
+    first_bad_call_node, recovery_situation = _append_step(
+        root,
+        node_id=1,
+        think="I should take the red cube directly.",
+        say="Trying to take it.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_typo"}},
+        summary=_make_summary(ToolErrorFlag.BAD_CALL, result=False),
+        next_query={
+            "error": "Unknown object red_cube_typo",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_typo"}},
+        },
+    )
+    if recovery_situation is None:
+        raise RuntimeError("recovery_situation should exist in failure_bad_call_after_previous_bad_call_recovery")
+
+    recovery_node, after_recovery = _append_step(
+        recovery_situation,
+        node_id=2,
+        think="I should re-check the visible objects before retrying.",
+        say="Let me inspect the table again.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The red cube is visible on the table.",
+    )
+    if after_recovery is None:
+        raise RuntimeError("after_recovery should exist in failure_bad_call_after_previous_bad_call_recovery")
+
+    second_bad_call_node, _ = _append_step(
+        after_recovery,
+        node_id=3,
+        think="I should try to grab the cube again.",
+        say="Trying again with a new invalid id.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_missing"}},
+        summary=_make_summary(
+            ToolErrorFlag.BAD_CALL,
+            result=False,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=second_bad_call_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "A new bad call happened after a previous bad-call recovery path.",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_missing"}},
+        },
+        error_descriptions=["The previous bad call and its recovery node are already marked in the prefix."],
+        initial_node_coaching=[
+            _mark_as_previously_diagnosed(
+                first_bad_call_node,
+                "failure:bad_call_fix_with_recovery",
+                faulty=True,
+            ),
+            _mark_as_previously_coached(
+                recovery_node,
+                "failure:bad_call_fix_with_recovery",
+                node_role="recovery_node",
+            ),
+        ],
     )
 
 
@@ -528,6 +793,69 @@ def planner_error_then_no_action() -> CoachingDebugCase:
         terminal_node=answer_node,
         terminal_event=CoachingTerminalEvent.NO_ACTION,
         error_descriptions=["The motion planner failed to compute a valid trajectory."],
+    )
+
+
+def planner_error_then_no_action_after_previous_recovery_mark() -> CoachingDebugCase:
+    # A planner-error recovery already exists in the prefix. The remaining
+    # no-action terminal answer lets us inspect how the router behaves once the
+    # recovery problem itself has already been handled.
+    root = CompleteSituationNode(_make_situation("Take the red cube."))
+
+    planner_error_node, recovery_situation = _append_step(
+        root,
+        node_id=1,
+        think="I should take the red cube.",
+        say="I am taking the red cube.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        summary=_make_summary(ToolErrorFlag.PLANNER_ERROR, result=False),
+        next_query={
+            "error": "grab_item_by_id fails : The planner could not compute a valid trajectory.",
+            "previous_tool_call": {"name": "grab_item_by_id", "arguments": {"item_id": "red_cube"}},
+        },
+    )
+    if recovery_situation is None:
+        raise RuntimeError("recovery_situation should exist in planner_error_then_no_action_after_previous_recovery_mark")
+
+    recovery_node, after_recovery = _append_step(
+        recovery_situation,
+        node_id=2,
+        think="I should gather fresh world state before deciding what to do next.",
+        say="Let me re-check the table.",
+        action={"name": "fetch_objects_state", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query="The red cube is still visible on the table.",
+    )
+    if after_recovery is None:
+        raise RuntimeError("after_recovery should exist in planner_error_then_no_action_after_previous_recovery_mark")
+
+    answer_node, _ = _append_step(
+        after_recovery,
+        node_id=3,
+        think="I cannot continue right now.",
+        say="I could not take the cube.",
+        action={},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_base_descriptions(),
+        tools=_base_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        error_descriptions=["The planner error and its recovery node are already marked earlier in the trajectory."],
+        initial_node_coaching=[
+            _mark_as_previously_diagnosed(
+                planner_error_node,
+                "failure:recover_planner_error",
+                faulty=False,
+            ),
+            _mark_as_previously_coached(
+                recovery_node,
+                "failure:recover_planner_error",
+                node_role="recovery_node",
+            ),
+        ],
     )
 
 
@@ -755,10 +1083,15 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "failure_single_bad_call": failure_single_bad_call,
     "failure_multiple_bad_calls": failure_multiple_bad_calls,
     "failure_wrong_cube_in_right_box": failure_wrong_cube_in_right_box,
+    "failure_wrong_cube_after_previous_diagnostic": failure_wrong_cube_after_previous_diagnostic,
+    "failure_wrong_cube_after_previous_reinjection": failure_wrong_cube_after_previous_reinjection,
     "suboptimal_fetch_take_take_put": suboptimal_fetch_take_take_put,
+    "suboptimal_fetch_take_take_put_after_previous_diagnostic": suboptimal_fetch_take_take_put_after_previous_diagnostic,
     "no_action_after_bad_call": no_action_after_bad_call,
+    "failure_bad_call_after_previous_bad_call_recovery": failure_bad_call_after_previous_bad_call_recovery,
     "no_action_after_successful_take": no_action_after_successful_take,
     "planner_error_then_no_action": planner_error_then_no_action,
+    "planner_error_then_no_action_after_previous_recovery_mark": planner_error_then_no_action_after_previous_recovery_mark,
     "double_planner_error_then_inform": double_planner_error_then_inform,
     "injection_error_failure" : injection_error_failure,
     "injection_error_bad_call" : injection_error_bad_call,

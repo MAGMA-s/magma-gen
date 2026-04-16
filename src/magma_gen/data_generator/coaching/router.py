@@ -43,7 +43,6 @@ class CoachingRouter:
         RepairFocus.RECOVER_PLANNER_ERROR,
         RepairFocus.INFORM_PLANNER_ERROR,
     )
-    _NON_GENERIC_SUBOPTIMAL_FOCI = _BAD_CALL_FOCI + _PLANNER_FOCI
 
     def __init__(self) -> None:
         self._current_task_description: Dict = {}
@@ -382,8 +381,8 @@ class CoachingRouter:
             return []
 
         if terminal_event == CoachingTerminalEvent.FINISH_SUBOPTIMAL:
-            # Edge-case: When a trajectory end with sub-optimal and contains recovery coached node. We skip
-            if any(self._step_has_been_coached(step.node, self._NON_GENERIC_SUBOPTIMAL_FOCI) for step in context.steps):
+            # Edge-case: When a trajectory end with sub-optimal and contains recovery (planner) coached node. We skip
+            if any(self._step_has_been_coached(step.node, self._PLANNER_FOCI) for step in context.steps):
                 self.logger.info(
                     (
                         "Skipping generic divergence for node=%d stage=%d because the trajectory already "
@@ -410,21 +409,36 @@ class CoachingRouter:
                 focus.value,
             )
             return False
+        
+        if is_trajectory_diagnostic_focus(context.terminal_event, focus):
+            effective_size = len(context.diagnosable_steps)
+            if effective_size <= 1:
+                self.logger.info(
+                    (
+                        "Skipping coaching request for node=%d stage=%d because a previous trajectory "
+                        "diagnostic already consumed the prefix and only %d diagnosable step remains"
+                    ),
+                    context.terminal_node.get_id(),
+                    context.stage_id,
+                    effective_size,
+                )
+                return False
 
-        effective_size = len(context.diagnosable_steps)
-        if (effective_size <= 1
-            and is_trajectory_diagnostic_focus(context.terminal_event, focus)
-        ):
-            self.logger.info(
-                (
-                    "Skipping coaching request for node=%d stage=%d because a previous trajectory "
-                    "diagnostic already consumed the prefix and only %d diagnosable step remains"
-                ),
-                context.terminal_node.get_id(),
-                context.stage_id,
-                effective_size,
-            )
-            return False
+            for step in context.steps:
+                if not step.in_current_stage:
+                    continue
+
+                if step.node.is_faulty():
+                    self.logger.info(
+                        (
+                            "Skipping coaching request for node=%d stage=%d because the trajectory "
+                            "contains a faulty node (already coached) id=%d"
+                        ),
+                        context.terminal_node.get_id(),
+                        context.stage_id,
+                        step.node.get_id(),
+                    )
+                    return False
 
         return True
 

@@ -31,7 +31,9 @@ TerminalNode = Union[CommanderNode, AgentNode]
 class DebugNodeCoachingState:
     node_id: int
     created_by_coaching: Optional[str] = None
+    created_node_role: Optional[str] = None
     diagnostic_types: List[str] = field(default_factory=list)
+    diagnosed_as_faulty: Optional[bool] = None
     trajectory_diagnostic_applied: bool = False
 
 
@@ -324,9 +326,18 @@ class CoachingDebugRunner:
                 )
 
             if state.created_by_coaching is not None:
-                node.mark_created_by_coaching(state.created_by_coaching)
+                created_node_role = state.created_node_role or "fixed_node"
+                node.mark_created_by_coaching(state.created_by_coaching, created_node_role)
+                # `mark_created_by_coaching(...)` does not currently persist the
+                # role in the node metadata, so the debug runner sets it
+                # explicitly to mirror what add_coaching_nodes is expected to
+                # expose in the graph.
+                node.get_coaching_info().coaching_role = created_node_role
             for diagnostic_type in state.diagnostic_types:
-                node.mark_diagnosed_as_faulty(diagnostic_type)
+                node.mark_coaching_handled(
+                    diagnostic_type,
+                    True if state.diagnosed_as_faulty is None else state.diagnosed_as_faulty,
+                )
             if state.trajectory_diagnostic_applied:
                 node.mark_trajectory_diagnostic_applied()
 

@@ -69,6 +69,7 @@ class NodeCoachingInfo:
     def to_dict(self) -> Dict[str, Union[str, bool, List[str], None]]:
         return {
             "type_coaching": self.type_coaching,
+            "coaching_role": self.coaching_role,
             "diagnosed_as_faulty": self.diagnosed_as_faulty,
             "diagnostic_types": self.diagnostic_types.copy(),
             "trajectory_diagnostic_applied": self.trajectory_diagnostic_applied,
@@ -133,6 +134,7 @@ class Node(ABC):
 
     def mark_created_by_coaching(self, coaching_type: str, node_role : str) -> None:
         self.coaching.type_coaching = coaching_type
+        self.coaching.coaching_role = node_role
 
     def is_generated_by_coaching(self) -> bool:
         return self.coaching.type_coaching is not None
@@ -141,6 +143,9 @@ class Node(ABC):
         self.coaching.add_diagnostic_type(diagnostic_type)
         if faulty:
             self.coaching.diagnosed_as_faulty = True
+
+    def is_faulty(self) -> bool:
+        return self.coaching.diagnosed_as_faulty
 
     def has_been_handled_by_coaching(self) -> bool:
         return self.coaching.has_diagnostic_type()
