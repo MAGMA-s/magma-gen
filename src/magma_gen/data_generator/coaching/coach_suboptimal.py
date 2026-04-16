@@ -36,14 +36,13 @@ class SuboptimalCoaching(BaseCoach):
         if request.focus != RepairFocus.GENERIC_DIVERGENCE:
             raise RuntimeError(f"Unexpected focus {request.focus} for suboptimal coach")
 
-        task_description = self._require_task_description(context)
-        enriched_task_description = self._enrich_stage_description(
-            task_description,
+        description = self._enrich_stage_description(
+            context.goal_description,
             request.error_descriptions,
         )
 
         payload = SubOptimalDiagnosticPayload(
-            task_description=enriched_task_description,
+            task_description=description,
             stage_instruction=request.steps[0].query,
             stage_memory=request.steps[0].memory,
             trajectory=self._build_action_trajectory(request),

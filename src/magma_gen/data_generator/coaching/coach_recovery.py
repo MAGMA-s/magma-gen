@@ -59,10 +59,8 @@ class RecoveryCoaching(BaseCoach):
         if self._find_running_step(request, target_node.get_id()) is None:
             raise RuntimeError("Unable to recover target step for recovery coaching")
 
-        goal_description = self._require_goal_description(context)
-        tools = self._require_tools(context)
         stage_description = self._enrich_stage_description(
-            goal_description,
+            context.goal_description,
             request.error_descriptions,
         )
         if self.current_payload is not None:
@@ -89,7 +87,7 @@ class RecoveryCoaching(BaseCoach):
                         request,
                         target_node.get_id(),
                     ),
-                    tools=tools,
+                    tools=context.tools,
                     status_return=status_return,
                     error_descriptions=request.error_descriptions,
                     id=0,
@@ -177,7 +175,6 @@ class RecoveryCoaching(BaseCoach):
         request = self.request
         target = self._get_injection_target_step(list_messages, request)
         if target is None:
-            self._reset_recovery_state()
             self._abort_request(request)
             return
 
@@ -244,9 +241,8 @@ class RecoveryCoaching(BaseCoach):
                 request.target_node.get_id(),
                 request.focus.value,
             )
-            selected_fixed_node = self.fixed_node
-            self._reset_recovery_state()
-            self._abort_request(request, fixed_node=selected_fixed_node)
+
+            self._abort_request(request, fixed_node= self.fixed_node)
             return
 
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
@@ -258,7 +254,7 @@ class RecoveryCoaching(BaseCoach):
                 )
             status_dict = copy.deepcopy(self.recovery_status_dict)
 
-        self._reset_recovery_state()
+
         main = NodeInjection(
             answer=parsed_answer,
             anchor=anchor,
@@ -303,9 +299,3 @@ class RecoveryCoaching(BaseCoach):
             return request.status_dict
 
         raise RuntimeError("Unable to recover the status dict for the selected recovery request")
-
-    def _reset_recovery_state(self) -> None:
-        self.current_payload = None
-        self.fixed_node = None
-        self.recovery_status_dict = None
-        self.request = None

@@ -56,11 +56,8 @@ class FailureCoaching(BaseCoach):
         }:
             raise RuntimeError(f"Unexpected focus {request.focus} for failure coach")
 
-        goal_description = self._require_goal_description(context)
-        tools = self._require_tools(context)
-        stages_description = self._require_stages_description(context)
         stage_description = self._enrich_stage_description(
-            goal_description,
+            context.goal_description,
             request.error_descriptions,
         )
         self._set_request(request)
@@ -73,7 +70,7 @@ class FailureCoaching(BaseCoach):
             if isinstance(request.target_node, AgentNode):
                 text_only_memory = self._get_text_constraints_before_stage(
                     request.stage_id,
-                    stages_description,
+                    context.stages_description,
                 )
             payload = FailureTextOnlyFixPayload(
                 stage_description=stage_description,
@@ -97,7 +94,7 @@ class FailureCoaching(BaseCoach):
                     request.target_node.get_id(),
                 ),
                 memory=target_step.memory,
-                tools=tools,
+                tools=context.tools,
                 model_answer=request.target_node.get_data(),
                 id=0,
             )

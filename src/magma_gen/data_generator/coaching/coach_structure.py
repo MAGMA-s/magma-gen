@@ -177,7 +177,10 @@ class CoachingRequest:
     steps: list[TrajectoryStep]
     status_dict: Optional[dict[str, Any]]
     error_descriptions: list[str] = field(default_factory=list)
-    invalid_answer: Optional[Any] = None
+
+    invalid_answer: Optional[Any] = None # for format errors
+
+    # unique identifier for request to manage the dict correctly inside the manager
     request_id: int = field(default_factory=_next_request_id)
 
     @property

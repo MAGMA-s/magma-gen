@@ -36,14 +36,12 @@ class FormatCoaching(BaseCoach):
             request.target_node,
             "Format coaching expects an agent or commander target",
         )
-        goal_description = self._require_goal_description(context)
-        tools = self._require_tools(context)
         situation = target_node.get_situation()
         payload = FormatFixPayload(
-            stage_description=goal_description,
+            stage_description=context.goal_description,
             user_instruction=situation.instruction.get_content(),
             memory=situation.memory,
-            tools=tools,
+            tools=context.tools,
             attributes=situation.attributes,
             invalid_answer=request.invalid_answer,
             id=target_node.get_id(),

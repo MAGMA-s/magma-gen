@@ -19,10 +19,10 @@ CoachTarget = AgentNode | CommanderNode
 
 @dataclass(frozen=True)
 class CoachingBuildContext:
-    task_description: Optional[str] = None
-    goal_description: Optional[str] = None
-    tools: Optional[List[Any]] = None
-    stages_description: Optional[List[Dict[str, Any]]] = None
+    task_description: str
+    goal_description: str
+    tools: List[Any]
+    stages_description: List[Dict[str, Any]]
 
 
 class BaseCoach(ABC):
@@ -45,29 +45,6 @@ class BaseCoach(ABC):
 
     def _set_request(self, request: CoachingRequest) -> None:
         self.request = request
-
-    def _require_goal_description(self, context: CoachingBuildContext) -> str:
-        if context.goal_description is None:
-            raise RuntimeError(f"{self.__class__.__name__} requires a goal_description")
-        return context.goal_description
-
-    def _require_task_description(self, context: CoachingBuildContext) -> str:
-        if context.task_description is None:
-            raise RuntimeError(f"{self.__class__.__name__} requires a task_description")
-        return context.task_description
-
-    def _require_tools(self, context: CoachingBuildContext) -> List[Dict]:
-        if context.tools is None:
-            raise RuntimeError(f"{self.__class__.__name__} requires a tools list")
-        return context.tools
-
-    def _require_stages_description(
-        self,
-        context: CoachingBuildContext,
-    ) -> List[Dict[str, Any]]:
-        if context.stages_description is None:
-            raise RuntimeError(f"{self.__class__.__name__} requires stages_description")
-        return context.stages_description
 
     def _require_coach_target(
         self,

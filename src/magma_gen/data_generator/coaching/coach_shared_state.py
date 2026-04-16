@@ -38,26 +38,7 @@ class SharedCoachingState:
         self.dispatch_condition = threading.Condition(self.shared_thread_lock)
         self.worker = worker
 
-    def _is_terminal_running_locked(self, terminal_node_id: int) -> bool:
-        return any(
-            running_request.terminal_node.get_id() == terminal_node_id
-            for running_request in self.running_requests.values()
-        )
-
-    def _can_dispatch_request_locked(
-        self,
-        request: CoachingRequest,
-        max_parallel_requests: int,
-        reserved_terminal_ids: set[int],
-    ) -> bool:
-        if len(self.running_requests) >= max_parallel_requests:
-            return False
-        terminal_node_id = request.terminal_node.get_id()
-        if terminal_node_id in reserved_terminal_ids:
-            return False
-        return not self._is_terminal_running_locked(terminal_node_id)
-
-    def _should_prune_request_locked(
+    def _should_remove(
         self,
         request: CoachingRequest,
         fixed_node_id: int,
@@ -69,52 +50,21 @@ class SharedCoachingState:
             and is_trajectory_diagnostic_focus(request.terminal_event, request.focus)
         )
 
-    def _has_dispatchable_request_locked(self, max_parallel_requests: int) -> bool:
-        if len(self.running_requests) >= max_parallel_requests:
-            return False
-        for request in self.waiting_trajectory:
-            if not self._is_terminal_running_locked(request.terminal_node.get_id()):
-                return True
-        return False
-
-    def has_dispatchable_request(self, max_parallel_requests: int) -> bool:
-        with self.shared_thread_lock:
-            return self._has_dispatchable_request_locked(max_parallel_requests)
+    def get_waiting_request(
+        self,
+        max_parallel_requests: int,
+    ) -> Optional[CoachingRequest]:
+        if (len(self.running_requests) >= max_parallel_requests
+                or len(self.waiting_trajectory) > 0):
+            return None
+        request = self.waiting_trajectory.pop(0)
+        self.running_requests[request.request_id] = request
+        return request
 
     def add_novel_trajectory(self, c : CoachingRequest):
         with self.dispatch_condition:
             self.waiting_trajectory.append(c)
             self.dispatch_condition.notify_all()
-
-    def ensure_request_running(self, request: CoachingRequest) -> None:
-        with self.dispatch_condition:
-            current_request = self.running_requests.get(request.request_id)
-            if current_request is request:
-                return
-            if current_request is not None and current_request is not request:
-                raise RuntimeError(
-                    f"Coaching request id={request.request_id} is already associated with another instance"
-                )
-
-            terminal_node_id = request.terminal_node.get_id()
-            if self._is_terminal_running_locked(terminal_node_id):
-                raise RuntimeError(
-                    (
-                        "Trying to dispatch a coaching request while another request is already active "
-                        f"for terminal_node={terminal_node_id}"
-                    )
-                )
-
-            for idx, waiting_request in enumerate(self.waiting_trajectory):
-                if waiting_request.request_id == request.request_id:
-                    self.waiting_trajectory.pop(idx)
-                    break
-
-            self.running_requests[request.request_id] = request
-
-    def someone_coaching(self) -> bool:
-        with self.shared_thread_lock:
-            return len(self.running_requests) > 0
     
     def keep_alive(self):
         with self.shared_thread_lock:
@@ -127,36 +77,7 @@ class SharedCoachingState:
     def submit(self, payload : BasePayload, callback):
         self.worker.submit(payload,callback)
 
-    def get_for_coaching(self, max_parallel_requests: int) -> List[CoachingRequest]:
-        with self.dispatch_condition:
-            dispatchable_requests: List[CoachingRequest] = []
-            reserved_terminal_ids: set[int] = set()
-            idx = 0
-
-            while idx < len(self.waiting_trajectory):
-                request = self.waiting_trajectory[idx]
-                if not self._can_dispatch_request_locked(
-                    request,
-                    max_parallel_requests,
-                    reserved_terminal_ids,
-                ):
-                    idx += 1
-                    continue
-
-                dispatchable_requests.append(request)
-                reserved_terminal_ids.add(request.terminal_node.get_id())
-                self.running_requests[request.request_id] = request
-                self.waiting_trajectory.pop(idx)
-
-            return dispatchable_requests
-
-    def get_waiting_ids_view(self) -> List[CoachingRequest]:
-        with self.shared_thread_lock:
-            return [waiting for waiting in self.waiting_trajectory]
-
-    def get_running_requests_view(self) -> Dict[int, CoachingRequest]:
-        with self.shared_thread_lock:
-            return dict(self.running_requests)
+   
 
     def get_pending_summary(self) -> tuple[int, int, int]:
         """
@@ -195,7 +116,7 @@ class SharedCoachingState:
         if prune_waiting:
             kept_waiting: List[CoachingRequest] = []
             for waiting_request in self.waiting_trajectory:
-                if self._should_prune_request_locked(waiting_request, fixed_node_id):
+                if self._should_remove(waiting_request, fixed_node_id):
                     pruned_waiting += 1
                     continue
                 kept_waiting.append(waiting_request)
@@ -234,6 +155,9 @@ class SharedCoachingState:
             )
 
     def discard_request(self, request: CoachingRequest) -> None:
+        """
+        Trigerred when the request fail to clean the state from it
+        """
         with self.dispatch_condition:
             self.running_requests.pop(request.request_id, None)
             self.waiting_trajectory = [
@@ -287,3 +211,16 @@ class SharedCoachingState:
             out = self.waiting_answer.copy()
             self.waiting_answer.clear()
         return out
+
+    # Debugging function
+    def take_next_request(self, max_parallel_requests: int) -> Optional[CoachingRequest]:
+        with self.dispatch_condition:
+            return self.get_waiting_request(max_parallel_requests)
+
+    def get_waiting_ids_view(self) -> List[CoachingRequest]:
+        with self.shared_thread_lock:
+            return [waiting for waiting in self.waiting_trajectory]
+
+    def get_running_requests_view(self) -> Dict[int, CoachingRequest]:
+        with self.shared_thread_lock:
+            return dict(self.running_requests)

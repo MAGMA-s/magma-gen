@@ -28,6 +28,17 @@ COACH_REGISTRY: Dict[str, type[BaseCoach]] = {
 }
 
 
+def _resolve_parallel_capacity(worker: object) -> int:
+    if worker is None:
+        return 1
+    get_capacity = getattr(worker, "get_capacity", None)
+    if callable(get_capacity):
+        return max(1, int(get_capacity()))
+    if isinstance(worker, LMWorkerPool):
+        return max(1, len(getattr(worker, "_workers", [])))
+    return 1
+
+
 class CoachingManager():
 
     shared_state : SharedCoachingState
@@ -42,7 +53,7 @@ class CoachingManager():
         self.router = CoachingRouter()
         self.reset()
         self.logger = logging.getLogger("COACHING")
-        self.max_parallel_requests = ollama_worker.get_capacity()
+        self.max_parallel_requests = _resolve_parallel_capacity(ollama_worker)
 
         self.thread_running = False
         self._thread_started = False
@@ -64,76 +75,66 @@ class CoachingManager():
         except KeyError as exc:
             raise RuntimeError(f"Unknown coach '{coach_name}'") from exc
         return coach_cls(self.shared_state)
-
-    def _build_coach_context(self, request: CoachingRequest) -> CoachingBuildContext:
-        stages_description = self._current_task_description["stages_description"]
-        goal_description = None
-        if 0 <= request.stage_id < len(stages_description):
-            goal_description = stages_description[request.stage_id].get("goal_description")
-
-        return CoachingBuildContext(
-            task_description=self._current_task_description.get("task_description"),
-            goal_description=goal_description,
-            tools=self._tools,
-            stages_description=stages_description,
-        )
-
+    
     def dispatch_request(self, request: CoachingRequest) -> None:
-        self.shared_state.ensure_request_running(request)
         try:
             coach_name = require_coach_name(request.terminal_event, request.focus)
             coach_session = self._build_coach_session(coach_name)
+
+            # Building context
+            stages_description = self._current_task_description["stages_description"]
+            goal_description = stages_description[request.stage_id].get("goal_description")
+            task_description = self._current_task_description.get("task_description")
+
+            if stages_description is None or goal_description is None or task_description is None:
+                raise RuntimeError("Error accessing stages / task data from coaching Manager")
+
+            context = CoachingBuildContext(
+                task_description=task_description,
+                goal_description=goal_description,
+                tools=self._tools,
+                stages_description=stages_description,
+            )
+
             coach_session.build_payload(
                 request,
-                self._build_coach_context(request),
+                context,
             )
+            
         except Exception:
             self.shared_state.discard_request(request)
             raise
+
+    def _wait_for_next_request(self) -> Optional[CoachingRequest]:
+        with self.shared_state.dispatch_condition:
+            while self.thread_running:
+                if self.active:
+                    request = self.shared_state.get_waiting_request(
+                        self.max_parallel_requests
+                    )
+                    if request is not None:
+                        return request
+                self.shared_state.dispatch_condition.wait()
+        return None
 
     def _periodic_coaching(self):
         self.thread_running = True
         try:
             while self.thread_running:
-                with self.shared_state.dispatch_condition:
-                    while (
-                        self.thread_running # for security
-                        and (
-                            not self.active
-                            or not self.shared_state._has_dispatchable_request_locked(
-                                self.max_parallel_requests
-                            )
-                        )
-                    ):
-                        self.shared_state.dispatch_condition.wait()
-
-                if not self.thread_running:
+                request = self._wait_for_next_request()
+                if request is None:
                     break
-                if not self.active:
-                    continue
 
-                requests = self.shared_state.get_for_coaching(self.max_parallel_requests)
-                for idx, request in enumerate(requests):
-                    waiting_count, running_count, waiting_answer_count = self.shared_state.get_pending_summary()
-                    self.logger.info(
-                        "Start coaching type=%s request_id=%d node=%d target=%d stage=%d traj=%s waiting=%d running=%d/%d buffered_results=%d",
-                        request.coaching_type,
-                        request.request_id,
-                        request.terminal_node.get_id(),
-                        request.target_node.get_id(),
-                        request.stage_id,
-                        request.traj_id,
-                        waiting_count,
-                        running_count,
-                        self.max_parallel_requests,
-                        waiting_answer_count,
-                    )
-                    try:
-                        self.dispatch_request(request)
-                    except Exception:
-                        for pending_request in requests[idx + 1:]:
-                            self.shared_state.discard_request(pending_request)
-                        raise
+                self.logger.info(
+                    "Start coaching type=%s request_id=%d node=%d target=%d stage=%d traj=%s",
+                    request.coaching_type,
+                    request.request_id,
+                    request.terminal_node.get_id(),
+                    request.target_node.get_id(),
+                    request.stage_id,
+                    request.traj_id
+                )
+                self.dispatch_request(request)
         except Exception as e:
             with self.exception_lock:
                 self.thread_exception = e

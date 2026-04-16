@@ -825,7 +825,7 @@ def test_complete_request_prunes_waiting_request_targeting_same_fixed_node() -> 
     assert answers[0].traj_solved == 2
 
 
-def test_shared_state_dispatches_in_parallel_while_keeping_one_active_request_per_terminal() -> None:
+def test_shared_state_dispatches_fifo_requests_up_to_capacity() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
         summaries=[
@@ -867,13 +867,17 @@ def test_shared_state_dispatches_in_parallel_while_keeping_one_active_request_pe
     coach.shared_state.add_novel_trajectory(second_same_terminal)
     coach.shared_state.add_novel_trajectory(other_terminal)
 
-    dispatchable = coach.shared_state.get_for_coaching(2)
+    first_dispatched = coach.shared_state.take_next_request(2)
+    second_dispatched = coach.shared_state.take_next_request(2)
+    third_dispatched = coach.shared_state.take_next_request(2)
 
-    assert dispatchable == [first_terminal, other_terminal]
-    assert coach.shared_state.get_waiting_ids_view() == [second_same_terminal]
+    assert first_dispatched is first_terminal
+    assert second_dispatched is second_same_terminal
+    assert third_dispatched is None
+    assert coach.shared_state.get_waiting_ids_view() == [other_terminal]
     assert set(coach.shared_state.get_running_requests_view().keys()) == {
         first_terminal.request_id,
-        other_terminal.request_id,
+        second_same_terminal.request_id,
     }
 
 
@@ -909,8 +913,14 @@ def test_complete_request_keeps_other_running_requests_alive() -> None:
         traj_id=[1, 2],
     )
 
-    coach.shared_state.ensure_request_running(winner)
-    coach.shared_state.ensure_request_running(losing_running)
+    coach.shared_state.add_novel_trajectory(winner)
+    coach.shared_state.add_novel_trajectory(losing_running)
+
+    first_running = coach.shared_state.take_next_request(2)
+    second_running = coach.shared_state.take_next_request(2)
+
+    assert first_running is winner
+    assert second_running is losing_running
 
     winner_outcome = coach._complete_request(
         winner,

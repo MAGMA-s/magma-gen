@@ -48,15 +48,12 @@ class BadCallCoaching(BaseCoach):
             request.target_node,
             "Bad-call coaching expects an agent or commander target",
         )
-        goal_description = self._require_goal_description(context)
-        tools = self._require_tools(context)
-        stages_description = self._require_stages_description(context)
 
         stage_description = self._enrich_stage_description(
-            goal_description,
+            context.goal_description,
             request.error_descriptions,
         )
-        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, stages_description)
+        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, context.stages_description)
         payload = BadCallDiagnosticPayload(
             stage_description=stage_description,
             model_answer=request.target_node.get_data(),
@@ -65,7 +62,7 @@ class BadCallCoaching(BaseCoach):
                 request.target_node.get_id(),
             ),
             memory=set_of_constraints,
-            tools=tools,
+            tools=context.tools,
             attributes=target_node.get_situation().attributes,
             id=0,
         )
