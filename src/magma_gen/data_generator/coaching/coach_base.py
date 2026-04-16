@@ -233,8 +233,8 @@ class BaseCoach():
     def _get_query_for_interaction(self, query : str) -> tuple[str,str]:
         try:
             query_dict : Dict = json.loads(query)
-            if "previous_call" in query_dict:
-                query_dict.pop("previous_call")
+            if "previous_tool_call" in query_dict:
+                query_dict.pop("previous_tool_call")
             return "SYSTEM", json.dumps(query_dict)
         except:
             return "USER", query

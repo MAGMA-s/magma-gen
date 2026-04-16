@@ -175,7 +175,7 @@ def _mark_as_previously_diagnosed(
     coaching_type: str,
     *,
     faulty: bool = True,
-    trajectory_diagnostic_applied: bool = False,
+    trajectory_diagnostic_applied: Optional[bool] = None,
 ) -> DebugNodeCoachingState:
     return DebugNodeCoachingState(
         node_id=node.get_id(),
@@ -190,11 +190,13 @@ def _mark_as_previously_coached(
     coaching_type: str,
     *,
     node_role: str = "fixed_node",
+    trajectory_diagnostic_applied: Optional[bool] = None,
 ) -> DebugNodeCoachingState:
     return DebugNodeCoachingState(
         node_id=node.get_id(),
         created_by_coaching=coaching_type,
         created_node_role=node_role,
+        trajectory_diagnostic_applied=trajectory_diagnostic_applied,
     )
 
 
@@ -356,7 +358,7 @@ def failure_wrong_cube_in_right_box() -> CoachingDebugCase:
 
 def failure_wrong_cube_after_previous_diagnostic() -> CoachingDebugCase:
     # Same generic-divergence failure as above, but the prefix of the
-    # trajectory has already been diagnosed.
+    # trajectory has already been diagnosed. --> MUST OUTPUT NO COACHING
     root = CompleteSituationNode(_make_situation("Can you clean the remaining cubes on the table?"))
 
     wrong_take_node, after_wrong_take = _append_step(
@@ -675,7 +677,7 @@ def failure_bad_call_after_previous_bad_call_recovery() -> CoachingDebugCase:
         say="Let me inspect the table again.",
         action={"name": "fetch_objects_state", "arguments": {}},
         summary=_make_summary(ToolErrorFlag.NONE, result=True),
-        next_query="The red cube is visible on the table.",
+        next_query={"infos":"red_cube_1 is on the table."},
     )
     if after_recovery is None:
         raise RuntimeError("after_recovery should exist in failure_bad_call_after_previous_bad_call_recovery")
@@ -684,8 +686,8 @@ def failure_bad_call_after_previous_bad_call_recovery() -> CoachingDebugCase:
         after_recovery,
         node_id=3,
         think="I should try to grab the cube again.",
-        say="Trying again with a new invalid id.",
-        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_missing"}},
+        say="Trying again with a new id.",
+        action={"name": "grab_item_by_id", "arguments": {"item_id": "red_cube_3"}},
         summary=_make_summary(
             ToolErrorFlag.BAD_CALL,
             result=False,

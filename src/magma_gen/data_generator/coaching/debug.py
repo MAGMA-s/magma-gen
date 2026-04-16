@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from queue import Queue
 from typing import Any, Dict, List, Optional, Union
@@ -20,7 +21,11 @@ from magma_gen.data_generator.data_graph import FixedAnswer
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
-from .coach_structure import CoachingRequest, CoachingTerminalEvent
+from .coach_structure import (
+    CoachingRequest,
+    CoachingTerminalEvent,
+    coaching_type_applies_trajectory_diagnostic,
+)
 from .coaching import CoachingManager
 
 
@@ -34,7 +39,7 @@ class DebugNodeCoachingState:
     created_node_role: Optional[str] = None
     diagnostic_types: List[str] = field(default_factory=list)
     diagnosed_as_faulty: Optional[bool] = None
-    trajectory_diagnostic_applied: bool = False
+    trajectory_diagnostic_applied: Optional[bool] = None
 
 
 @dataclass
@@ -71,6 +76,28 @@ class CoachingDebugResult:
     traces: List[WorkerTrace]
     fixed_answers: List[FixedAnswer]
     elapsed_s: float
+
+
+@dataclass
+class DebugLogEntry:
+    logger_name: str
+    level_name: str
+    message: str
+
+
+class _CapturedLogHandler(logging.Handler):
+    def __init__(self, entries: List[DebugLogEntry]) -> None:
+        super().__init__(level=logging.INFO)
+        self._entries = entries
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._entries.append(
+            DebugLogEntry(
+                logger_name=record.name,
+                level_name=record.levelname,
+                message=record.getMessage(),
+            )
+        )
 
 
 class TracingLMWorker(LMWorker):
@@ -295,6 +322,28 @@ class CoachingDebugRunner:
         self.worker = worker
         self.manager = CoachingManager(worker)
         self.poll_interval_s = poll_interval_s
+        self._last_build_logs: List[DebugLogEntry] = []
+
+    def get_last_build_logs(self) -> List[DebugLogEntry]:
+        return copy.deepcopy(self._last_build_logs)
+
+    @contextmanager
+    def _capture_build_logs(self) -> List[DebugLogEntry]:
+        entries: List[DebugLogEntry] = []
+        handler = _CapturedLogHandler(entries)
+        logger_names = ("COACHING.ROUTER", "COACHING")
+        loggers = [logging.getLogger(name) for name in logger_names]
+        previous_levels = [logger.level for logger in loggers]
+        try:
+            for logger in loggers:
+                logger.addHandler(handler)
+                if logger.getEffectiveLevel() > logging.INFO:
+                    logger.setLevel(logging.INFO)
+            yield entries
+        finally:
+            for logger, previous_level in zip(loggers, previous_levels):
+                logger.removeHandler(handler)
+                logger.setLevel(previous_level)
 
     def _collect_case_nodes(self, terminal_node: TerminalNode) -> Dict[int, TerminalNode]:
         nodes: Dict[int, TerminalNode] = {}
@@ -328,18 +377,35 @@ class CoachingDebugRunner:
             if state.created_by_coaching is not None:
                 created_node_role = state.created_node_role or "fixed_node"
                 node.mark_created_by_coaching(state.created_by_coaching, created_node_role)
-                # `mark_created_by_coaching(...)` does not currently persist the
-                # role in the node metadata, so the debug runner sets it
-                # explicitly to mirror what add_coaching_nodes is expected to
-                # expose in the graph.
-                node.get_coaching_info().coaching_role = created_node_role
             for diagnostic_type in state.diagnostic_types:
                 node.mark_coaching_handled(
                     diagnostic_type,
                     True if state.diagnosed_as_faulty is None else state.diagnosed_as_faulty,
                 )
-            if state.trajectory_diagnostic_applied:
+            if self._state_applies_trajectory_diagnostic(state):
                 node.mark_trajectory_diagnostic_applied()
+
+    def _state_applies_trajectory_diagnostic(
+        self,
+        state: DebugNodeCoachingState,
+    ) -> bool:
+        if state.trajectory_diagnostic_applied is not None:
+            return state.trajectory_diagnostic_applied
+
+        if any(
+            coaching_type_applies_trajectory_diagnostic(diagnostic_type)
+            for diagnostic_type in state.diagnostic_types
+        ):
+            return True
+
+        if state.created_by_coaching is None:
+            return False
+
+        created_node_role = state.created_node_role or "fixed_node"
+        return (
+            created_node_role == "fixed_node"
+            and coaching_type_applies_trajectory_diagnostic(state.created_by_coaching)
+        )
 
     def _normalize_requests_after_initial_coaching(
         self,
@@ -372,19 +438,21 @@ class CoachingDebugRunner:
 
     def build_requests(self, case: CoachingDebugCase) -> List[CoachingRequest]:
         self.manager.set_descriptions(case.descriptions, case.tools)
-        self._apply_initial_node_coaching(case)
-        if case.format_entrypoint:
-            return self.manager.router.build_format_requests(case.terminal_node)
+        with self._capture_build_logs() as captured_logs:
+            self._apply_initial_node_coaching(case)
+            if case.format_entrypoint:
+                requests = self.manager.router.build_format_requests(case.terminal_node)
+            else:
+                if case.terminal_event is None:
+                    raise ValueError("A non-format debug case must define terminal_event")
 
-        if case.terminal_event is None:
-            raise ValueError("A non-format debug case must define terminal_event")
-
-        requests = self.manager.router.build_requests(
-            case.terminal_node,
-            case.terminal_event,
-            status_dict=case.status_dict,
-            error_descriptions=case.error_descriptions,
-        )
+                requests = self.manager.router.build_requests(
+                    case.terminal_node,
+                    case.terminal_event,
+                    status_dict=case.status_dict,
+                    error_descriptions=case.error_descriptions,
+                )
+        self._last_build_logs = captured_logs
         return self._normalize_requests_after_initial_coaching(requests)
 
     def run_case(

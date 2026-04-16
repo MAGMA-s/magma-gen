@@ -63,6 +63,17 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="List available debug cases and exit.",
     )
+    parser.add_argument(
+        "--show-routing-logs",
+        action="store_true",
+        help="Print captured routing logs even when requests were produced.",
+    )
+    parser.add_argument(
+        "--routing-log-file",
+        type=str,
+        default=None,
+        help="Optional file path where captured routing logs are written.",
+    )
     return parser.parse_args()
 
 
@@ -356,6 +367,28 @@ def _print_requests(case_name: str, requests) -> None:
         )
 
 
+def _format_log_entry(entry) -> str:
+    return f"[{entry.level_name}] {entry.logger_name}: {entry.message}"
+
+
+def _print_routing_logs(logs) -> None:
+    print()
+    print("Routing logs:")
+    if len(logs) == 0:
+        print("  <no routing log captured>")
+        return
+    for entry in logs:
+        print(f"  {_format_log_entry(entry)}")
+
+
+def _write_routing_logs(logs, path: Path) -> None:
+    lines = [_format_log_entry(entry) for entry in logs]
+    content = "\n".join(lines)
+    if content != "":
+        content += "\n"
+    path.write_text(content, encoding="utf-8")
+
+
 def _print_result(result) -> None:
     print()
     print(
@@ -423,11 +456,19 @@ def main() -> int:
     runner = CoachingDebugRunner(worker)
 
     requests = runner.build_requests(case)
+    routing_logs = runner.get_last_build_logs()
+    if args.routing_log_file is not None:
+        routing_log_path = Path(args.routing_log_file)
+        _write_routing_logs(routing_logs, routing_log_path)
+        print(f"Routing logs written to: {routing_log_path}")
     if len(requests) == 0:
         _print_requests(args.case, requests)
+        _print_routing_logs(routing_logs)
         raise RuntimeError(f"Debug case '{args.case}' did not produce any coaching request")
 
     _print_requests(args.case, requests)
+    if args.show_routing_logs:
+        _print_routing_logs(routing_logs)
 
     if len(requests) > 1 and args.request_index is None:
         print()

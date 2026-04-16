@@ -25,7 +25,6 @@ class RepairFocus(Enum):
     FORMAT_FIX = "format_fix"
 
 CoachName = Literal["bad_call", "failure", "format", "recovery", "suboptimal"]
-COACHING_NODE_ROLE_SEPARATOR = "@"
 
 # Single source of truth for the coaching dispatch table.
 # The router uses it to decide whether a candidate is actually supported, and
@@ -60,6 +59,23 @@ def get_coaching_focus_value(coaching_type: str) -> Optional[str]:
     if len(parts) != 2:
         return None
     return parts[1]
+
+
+def parse_coaching_type(
+    coaching_type: str,
+) -> tuple[Optional["CoachingTerminalEvent"], Optional[RepairFocus]]:
+    parts = coaching_type.split(":", 1)
+    if len(parts) != 2:
+        return None, None
+
+    event_value, focus_value = parts
+    try:
+        terminal_event = CoachingTerminalEvent(event_value)
+        focus = RepairFocus(focus_value)
+    except ValueError:
+        return None, None
+
+    return terminal_event, focus
 
 
 def coaching_type_has_any_focus(
@@ -106,6 +122,13 @@ def is_trajectory_diagnostic_focus(
         CoachingTerminalEvent.NO_ACTION,
         CoachingTerminalEvent.EXCEEDED,
     }
+
+
+def coaching_type_applies_trajectory_diagnostic(coaching_type: str) -> bool:
+    terminal_event, focus = parse_coaching_type(coaching_type)
+    if terminal_event is None or focus is None:
+        return False
+    return is_trajectory_diagnostic_focus(terminal_event, focus)
 
 
 @dataclass

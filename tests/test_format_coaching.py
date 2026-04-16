@@ -318,7 +318,7 @@ def test_router_builds_format_request_without_step_summary() -> None:
 
 def test_router_skips_format_request_for_single_generated_terminal_node() -> None:
     bad_node = _build_single_bad_node()
-    bad_node.mark_created_by_coaching("format_error:format_fix")
+    bad_node.mark_created_by_coaching("format_error:format_fix", "fixed_node")
     router = _build_router()
 
     requests = router.build_format_requests(bad_node)
@@ -446,6 +446,7 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="format_error:format_fix",
             main=NodeInjection(
                 answer={"think": "new-think", "say": "new-say", "action": "bad-action"},
                 anchor=ReinjectionAnchor.FIXED_NODE,
@@ -484,6 +485,7 @@ def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:recover_planner_error",
             main=NodeInjection(
                 answer={
                     "think": "recover-think",
@@ -536,6 +538,7 @@ def test_single_end_inform_recovery_is_added_without_queueing() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:inform_planner_error",
             main=NodeInjection(
                 answer={
                     "think": "inform-think",
@@ -589,6 +592,7 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:bad_call_fix_with_recovery",
             main=NodeInjection(
                 answer={
                     "think": "fixed-think",
@@ -686,18 +690,21 @@ def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_
 
     assert fixed_node.get_coaching_dict() == {
         "type_coaching": None,
+        "coaching_role": None,
         "diagnosed_as_faulty": True,
         "diagnostic_types": ["failure:generic_divergence"],
         "trajectory_diagnostic_applied": True,
     }
     assert fixed_reinjected.get_coaching_dict() == {
         "type_coaching": "failure:generic_divergence",
+        "coaching_role": "fixed_node",
         "diagnosed_as_faulty": False,
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": True,
     }
     assert recovery_reinjected.get_coaching_dict() == {
         "type_coaching": "failure:generic_divergence",
+        "coaching_role": "recovery_node",
         "diagnosed_as_faulty": False,
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": False,
@@ -714,7 +721,7 @@ def test_single_export_serializes_coaching_dict_without_legacy_bool(tmp_path: Pa
         say="say-1",
         action={"name": "take", "arguments": {"target": "cube"}},
     )
-    child.mark_created_by_coaching("format_error:format_fix")
+    child.mark_created_by_coaching("format_error:format_fix", "fixed_node")
     child.mark_trajectory_diagnostic_applied()
     child.add_node_result(_make_score())
     root.add_child(child)
@@ -727,6 +734,7 @@ def test_single_export_serializes_coaching_dict_without_legacy_bool(tmp_path: Pa
     assert "is_coached" not in answer
     assert answer["coaching"] == {
         "type_coaching": "format_error:format_fix",
+        "coaching_role": "fixed_node",
         "diagnosed_as_faulty": False,
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": True,
@@ -743,7 +751,7 @@ def test_dual_export_serializes_coaching_dict_for_commander_and_memorizer(tmp_pa
         say="say-1",
         action={"name": "take", "arguments": {"target": "cube"}},
     )
-    commander.mark_created_by_coaching("failure:generic_divergence")
+    commander.mark_created_by_coaching("failure:generic_divergence", "fixed_node")
     commander.add_node_result(_make_score())
     root.add_child(commander)
 
@@ -751,7 +759,7 @@ def test_dual_export_serializes_coaching_dict_for_commander_and_memorizer(tmp_pa
         parent=commander,
         output={"add": ["note"], "remove": []},
     )
-    memorizer.mark_created_by_coaching("system:clean_memory")
+    memorizer.mark_created_by_coaching("system:clean_memory", "fixed_node")
     memorizer.add_node_result(_make_score())
     commander.add_child(memorizer)
 
