@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional
 import json, logging
 from concurrent.futures import Future
 
@@ -18,10 +18,7 @@ from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 
 from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 from .coach_structure import CoachingRequest, RepairFocus, CoachingTerminalEvent, TrajectoryStep
-from .coach_base import BaseCoach
-
-
-FailureTarget = Union[AgentNode, CommanderNode]
+from .coach_base import BaseCoach, CoachTarget, CoachingBuildContext
 
 
 class FailureCoaching(BaseCoach):
@@ -34,7 +31,7 @@ class FailureCoaching(BaseCoach):
     """
 
     current_payload: Optional[Any]
-    fixed_node: Optional[FailureTarget]
+    fixed_node: Optional[CoachTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
@@ -45,9 +42,7 @@ class FailureCoaching(BaseCoach):
     def build_payload(
         self,
         request: CoachingRequest,
-        goal_description: str,
-        tools: List,
-        stages_description: List,
+        context: CoachingBuildContext,
     ) -> bool:
         if request.terminal_event not in {
             CoachingTerminalEvent.FAILURE,
@@ -61,10 +56,14 @@ class FailureCoaching(BaseCoach):
         }:
             raise RuntimeError(f"Unexpected focus {request.focus} for failure coach")
 
+        goal_description = self._require_goal_description(context)
+        tools = self._require_tools(context)
+        stages_description = self._require_stages_description(context)
         stage_description = self._enrich_stage_description(
             goal_description,
             request.error_descriptions,
         )
+        self._set_request(request)
 
         if request.focus == RepairFocus.TEXT_ONLY_REWRITE:
             target_step = self._find_running_step(request, request.target_node.get_id())
@@ -151,12 +150,12 @@ class FailureCoaching(BaseCoach):
         _, list_messages = fut.result()
         if self.current_payload is None:
             raise RuntimeError("Getting a diagnostic but current payload is None")
-        request = self.shared_state.get_active_request()
+        if self.request is None:
+            raise RuntimeError("Failure diagnostic callback lost track of its request")
+        request = self.request
 
         target_step = self._get_generic_failure_target_step(list_messages, request)
         if target_step is None:
-            self.current_payload = None
-            self.fixed_node = None
             self._abort_request(request)
             return
         if not isinstance(target_step.node, AgentNode):
@@ -177,8 +176,9 @@ class FailureCoaching(BaseCoach):
         _, list_messages = fut.result()
         if self.current_payload is None:
             raise RuntimeError("Getting a missing-action diagnostic but current payload is None")
-
-        request = self.shared_state.get_active_request()
+        if self.request is None:
+            raise RuntimeError("Missing-action diagnostic callback lost track of its request")
+        request = self.request
         self.fixed_node = request.target_node #type: ignore
         payload = MissingActionFixPayload(
             old_messages=list_messages,
@@ -191,8 +191,9 @@ class FailureCoaching(BaseCoach):
     
     def _on_failure_correction(self, fut : Future):
         _, out = fut.result()
-        
-        request = self.shared_state.get_active_request()
+        if self.request is None:
+            raise RuntimeError("Failure correction callback lost track of its request")
+        request = self.request
         parsed_answer = self._parse_json_answer(
             out,
             require_action_key=True,
@@ -203,14 +204,11 @@ class FailureCoaching(BaseCoach):
                 "Coaching of node %d failed because the corrected answer is invalid",
                 request.terminal_node.get_id(),
             )
-            selected_fixed_node = self.fixed_node
-            self.current_payload = None
-            self.fixed_node = None
-            self._abort_request(request, fixed_node=selected_fixed_node)
+            self._abort_request(request, fixed_node=self.fixed_node)
             return
 
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
-        waiting_before, pruned_waiting = self._complete_request(
+        outcome = self._complete_request(
             request,
             fixed_node=fixed_node,
             main=NodeInjection(
@@ -223,9 +221,7 @@ class FailureCoaching(BaseCoach):
             fixed_node.get_id(),
             request.stage_id,
             request.focus.value,
-            pruned_waiting + 1,
-            pruned_waiting,
-            waiting_before,
+            outcome.traj_solved,
+            outcome.pruned_waiting,
+            outcome.waiting_before,
         )
-        self.current_payload = None
-        self.fixed_node = None

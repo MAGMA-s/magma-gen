@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import count
 from typing import Any, Iterable, Literal, Optional
 
 from magma_gen.data_generator.data_graph.node import Node, RunningNode
@@ -131,6 +132,13 @@ def coaching_type_applies_trajectory_diagnostic(coaching_type: str) -> bool:
     return is_trajectory_diagnostic_focus(terminal_event, focus)
 
 
+_REQUEST_ID_COUNTER = count()
+
+
+def _next_request_id() -> int:
+    return next(_REQUEST_ID_COUNTER)
+
+
 @dataclass
 class TrajectoryStep:
     # Ref to the node (commander / agent)
@@ -170,6 +178,7 @@ class CoachingRequest:
     status_dict: Optional[dict[str, Any]]
     error_descriptions: list[str] = field(default_factory=list)
     invalid_answer: Optional[Any] = None
+    request_id: int = field(default_factory=_next_request_id)
 
     @property
     def node(self) -> "RunningNode":

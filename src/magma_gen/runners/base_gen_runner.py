@@ -22,6 +22,10 @@ from magma_core.workers import LMWorkerPool
 from magma_core.base.data_structures import CommanderAnswer
 
 
+def _build_submit_worker(backends: Dict[str, BackendConfig]) -> LMWorkerPool:
+    return LMWorkerPool(backends)
+
+
 class GenerationRunner(ABC):
 
     tools_executor : ToolsGenExecutor
@@ -85,7 +89,7 @@ class GenerationRunner(ABC):
                 config.generate["nb_branch"],
                 config.generate["max_start_per_stage"],
             )
-        worker = LMWorkerPool(config.backends)
+        worker = _build_submit_worker(config.backends)
 
         self.counter_manager = CounterManager(
             nb_branch=config.generate["nb_branch"],

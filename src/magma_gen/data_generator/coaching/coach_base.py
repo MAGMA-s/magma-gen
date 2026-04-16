@@ -1,143 +1,82 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, Dict, List, Optional, Union
-import threading, logging
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence
+import logging
 import json
 
-from magma_core.protocol.payload import BasePayload
-from magma_core.workers import LMWorker, LMWorkerPool
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection
+from magma_gen.data_generator.data_graph import NodeInjection
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 
-from .coach_structure import CoachingRequest, TrajectoryStep, is_trajectory_diagnostic_focus
+from .coach_structure import CoachingRequest, TrajectoryStep
+from .coach_shared_state import SharedCoachingState, RequestFinalization
 
-class SharedCoachingState:
-
-    waiting_answer : List[FixedAnswer] # Completed answers waiting to be reinjected in the graph
-    waiting_trajectory : List[CoachingRequest] # Requests waiting to be coached
-    active_request : Optional[CoachingRequest] # Request currently being processed by the coaching worker
-
-    shared_thread_lock = threading.Lock()
-
-    worker : LMWorker | LMWorkerPool
-
-    def __init__(self, worker : LMWorker | LMWorkerPool) -> None:
-        self.waiting_answer = []
-        self.waiting_trajectory = []
-        self.worker = worker
-        self.active_request = None
-
-    def add_fixed_answer(
-        self,
-        a: FixedAnswer,
-        del_traj: Optional[List[CoachingRequest]] = None,
-    ):
-        with self.shared_thread_lock:
-            self.waiting_answer.append(a)
-            
-            for traj in del_traj or []:
-                self.waiting_trajectory.remove(traj)
-            self.active_request = None
-
-    def add_novel_trajectory(self, c : CoachingRequest):
-        with self.shared_thread_lock:
-            self.waiting_trajectory.append(c)
-
-    def set_active_request(self, request: CoachingRequest):
-        with self.shared_thread_lock:
-            if self.active_request is not None and self.active_request is not request:
-                raise RuntimeError("Trying to start a coaching request while another one is already active")
-            self.active_request = request
-
-    def clear_active_request(self):
-        with self.shared_thread_lock:
-            self.active_request = None
-
-    def someone_coaching(self) -> bool:
-        with self.shared_thread_lock:
-            return self.active_request is not None
-    
-    def keep_alive(self):
-        with self.shared_thread_lock:
-            return (
-                self.active_request is not None
-                or len(self.waiting_trajectory) > 0
-                or len(self.waiting_answer) > 0
-            )
-
-    def submit(self, payload : BasePayload, callback):
-        self.worker.submit(payload,callback)
-
-    def get_for_coaching(self):
-        with self.shared_thread_lock:
-            if len(self.waiting_trajectory) > 0 and self.active_request is None:
-                self.active_request = self.waiting_trajectory.pop(0)
-                return self.active_request
-        return None
-    
-    def get_active_request(self) -> CoachingRequest:
-        with self.shared_thread_lock:
-            if self.active_request is None:
-                raise RuntimeError("Asking the active coaching request while nothing is active")
-            return self.active_request
-
-    def get_waiting_ids_view(self) -> List[CoachingRequest]:
-        with self.shared_thread_lock:
-            return [waiting for waiting in self.waiting_trajectory]
-
-    def get_pending_summary(self) -> tuple[int, bool, int]:
-        """
-        Return a compact snapshot of the coaching pipeline:
-        waiting trajectories, whether one is currently being coached, and
-        waiting answers that still need to be reinjected in the graph.
-        """
-        with self.shared_thread_lock:
-            return (
-                len(self.waiting_trajectory),
-                self.active_request is not None,
-                len(self.waiting_answer),
-            )
-        
-    def force_stop_coaching(self):
-        """
-        Called from error to force the end of the coaching of this node.
-        """
-        if self.active_request is None:
-            raise RuntimeError("Trying to force a coaching to end while nothing is being coached.")
-        with self.shared_thread_lock:
-            request = self.active_request
-            self.waiting_answer.append(FixedAnswer(
-                fixed_node=request.target_node,
-                traj_solved=1,
-                coaching_type=request.coaching_type,
-                applies_trajectory_diagnostic=False,
-            ))
-            self.active_request = None
-
-    def has_waiting_answer(self) -> bool:
-        with self.shared_thread_lock:
-            return len(self.waiting_answer) > 0
-
-    def get_waiting_answer(self) -> List[FixedAnswer]:
-        with self.shared_thread_lock:
-            out = self.waiting_answer.copy()
-            self.waiting_answer.clear()
-        return out
+CoachTarget = AgentNode | CommanderNode
 
 
-class BaseCoach():
+@dataclass(frozen=True)
+class CoachingBuildContext:
+    task_description: Optional[str] = None
+    goal_description: Optional[str] = None
+    tools: Optional[List[Any]] = None
+    stages_description: Optional[List[Dict[str, Any]]] = None
 
-    historic : List # Allows to stock historic of data already done (format free)
 
+class BaseCoach(ABC):
     shared_state : SharedCoachingState
 
     logger : logging.Logger
+    request: Optional[CoachingRequest]
 
     def __init__(self, shared_state : SharedCoachingState) -> None:
-        self.historic = []
         self.shared_state = shared_state
+        self.request = None
+
+    @abstractmethod
+    def build_payload(
+        self,
+        request: CoachingRequest,
+        context: CoachingBuildContext,
+    ) -> bool:
+        raise NotImplementedError()
+
+    def _set_request(self, request: CoachingRequest) -> None:
+        self.request = request
+
+    def _require_goal_description(self, context: CoachingBuildContext) -> str:
+        if context.goal_description is None:
+            raise RuntimeError(f"{self.__class__.__name__} requires a goal_description")
+        return context.goal_description
+
+    def _require_task_description(self, context: CoachingBuildContext) -> str:
+        if context.task_description is None:
+            raise RuntimeError(f"{self.__class__.__name__} requires a task_description")
+        return context.task_description
+
+    def _require_tools(self, context: CoachingBuildContext) -> List[Dict]:
+        if context.tools is None:
+            raise RuntimeError(f"{self.__class__.__name__} requires a tools list")
+        return context.tools
+
+    def _require_stages_description(
+        self,
+        context: CoachingBuildContext,
+    ) -> List[Dict[str, Any]]:
+        if context.stages_description is None:
+            raise RuntimeError(f"{self.__class__.__name__} requires stages_description")
+        return context.stages_description
+
+    def _require_coach_target(
+        self,
+        node: object,
+        error_message: str,
+    ) -> CoachTarget:
+        if not isinstance(node, (AgentNode, CommanderNode)):
+            raise RuntimeError(error_message)
+        return node
 
     def _normalize_error_descriptions(self, error_descriptions: Optional[List[str]]) -> List[str]:
         if error_descriptions is None:
@@ -186,8 +125,8 @@ class BaseCoach():
     def _require_selected_fixed_node(
         self,
         request: CoachingRequest,
-        selected_node : Union[AgentNode, CommanderNode],
-    ):
+        selected_node : Optional[CoachTarget],
+    ) -> CoachTarget:
         if selected_node is None:
             raise RuntimeError(
                 (
@@ -299,56 +238,29 @@ class BaseCoach():
         self,
         request: CoachingRequest,
         *,
-        fixed_node=None,
-        history_node_id: Optional[int] = None,
-    ) -> None:
-        self.shared_state.add_fixed_answer(
-            FixedAnswer(
-                fixed_node=request.target_node if fixed_node is None else fixed_node,
-                traj_solved=1,
-                coaching_type=request.coaching_type,
-                applies_trajectory_diagnostic=False,
-            )
+        fixed_node : Optional[CoachTarget] = None,
+    ) -> RequestFinalization:
+        outcome = self.shared_state.abort_request(
+            request,
+            fixed_node=self._require_coach_target(
+                request.target_node,
+                "Coaching abort expects an agent or commander target",
+            ) if fixed_node is None else fixed_node,
         )
-        self.historic.append(
-            history_node_id if history_node_id is not None else request.terminal_node.get_id()
-        )
+        return outcome
 
     def _complete_request(
         self,
         request: CoachingRequest,
         *,
-        fixed_node: Union[AgentNode, CommanderNode],
+        fixed_node: CoachTarget,
         main: Optional[NodeInjection],
-        extras: Optional[List[NodeInjection]] = None,
-        history_node_id: Optional[int] = None,
-    ) -> tuple[int, int]:
-        waitings = self.shared_state.get_waiting_ids_view()
-        to_remove = []
-
-        for waiting_traj in waitings:
-            if fixed_node.get_id() in waiting_traj.traj_id:
-                # Case 1 : We fixed a node and this node was already present into the diagnostic 
-                if is_trajectory_diagnostic_focus(waiting_traj.terminal_event, waiting_traj.focus):
-                    to_remove.append(waiting_traj)
-                
-                # Case 2 : We fixed the same targeted node by the coaching request.
-                elif fixed_node.get_id() == waiting_traj.target_node.get_id():
-                    to_remove.append(waiting_traj)
-
-
-        self.shared_state.add_fixed_answer(
-            FixedAnswer(
-                fixed_node=fixed_node,
-                traj_solved=len(to_remove) + 1,
-                main=main,
-                extras=list(extras or []),
-                coaching_type=request.coaching_type,
-                applies_trajectory_diagnostic=request.applies_trajectory_diagnostic,
-            ),
-            to_remove,
+        extras: Optional[List[NodeInjection]] = None
+    ) -> RequestFinalization:
+        outcome = self.shared_state.complete_request(
+            request,
+            fixed_node=fixed_node,
+            main=main,
+            extras=extras,
         )
-        self.historic.append(
-            history_node_id if history_node_id is not None else request.terminal_node.get_id()
-        )
-        return len(waitings), len(to_remove)
+        return outcome

@@ -36,7 +36,7 @@ from magma_gen.data_generator.coaching.coach_structure import (
     RepairFocus,
     StepStatusSummary,
 )
-from magma_gen.data_generator.coaching.coach_base import BaseCoach, SharedCoachingState
+from magma_gen.data_generator.coaching.coach_base import BaseCoach, CoachingBuildContext, SharedCoachingState
 from magma_gen.data_generator.coaching.coaching import CoachingManager
 from magma_gen.data_generator.coaching.router import CoachingRouter
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode, CompleteSituationNode
@@ -171,6 +171,15 @@ class _TestEndManager(BaseNodeEndManager):
 
     def add_coaching_nodes(self, coaching_answers):
         return None
+
+
+class _TestCoach(BaseCoach):
+    def build_payload(
+        self,
+        request: CoachingRequest,
+        context: CoachingBuildContext,
+    ) -> bool:
+        return False
 
 
 def _build_router() -> CoachingRouter:
@@ -723,7 +732,7 @@ def test_complete_request_prunes_waiting_diagnostics_containing_fixed_node() -> 
             _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
         ],
     )
-    coach = BaseCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
     active_request = _make_request(
         terminal_node=nodes[-1],
         target_node=nodes[-1],
@@ -748,7 +757,7 @@ def test_complete_request_prunes_waiting_diagnostics_containing_fixed_node() -> 
     coach.shared_state.add_novel_trajectory(waiting_diagnostic)
     coach.shared_state.add_novel_trajectory(waiting_non_diagnostic)
 
-    waiting_before, pruned_waiting = coach._complete_request(
+    outcome = coach._complete_request(
         active_request,
         fixed_node=nodes[1],
         main=None,
@@ -757,8 +766,9 @@ def test_complete_request_prunes_waiting_diagnostics_containing_fixed_node() -> 
     remaining = coach.shared_state.get_waiting_ids_view()
     answers = coach.shared_state.get_waiting_answer()
 
-    assert waiting_before == 2
-    assert pruned_waiting == 1
+    assert outcome.waiting_before == 2
+    assert outcome.pruned_waiting == 1
+    assert outcome.traj_solved == 2
     assert remaining == [waiting_non_diagnostic]
     assert len(answers) == 1
     assert answers[0].traj_solved == 2
@@ -773,7 +783,7 @@ def test_complete_request_prunes_waiting_request_targeting_same_fixed_node() -> 
             _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
         ],
     )
-    coach = BaseCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
     active_request = _make_request(
         terminal_node=nodes[-1],
         target_node=nodes[1],
@@ -798,7 +808,7 @@ def test_complete_request_prunes_waiting_request_targeting_same_fixed_node() -> 
     coach.shared_state.add_novel_trajectory(waiting_same_target)
     coach.shared_state.add_novel_trajectory(waiting_other_target)
 
-    waiting_before, pruned_waiting = coach._complete_request(
+    outcome = coach._complete_request(
         active_request,
         fixed_node=nodes[1],
         main=None,
@@ -807,11 +817,126 @@ def test_complete_request_prunes_waiting_request_targeting_same_fixed_node() -> 
     remaining = coach.shared_state.get_waiting_ids_view()
     answers = coach.shared_state.get_waiting_answer()
 
-    assert waiting_before == 2
-    assert pruned_waiting == 1
+    assert outcome.waiting_before == 2
+    assert outcome.pruned_waiting == 1
+    assert outcome.traj_solved == 2
     assert remaining == [waiting_other_target]
     assert len(answers) == 1
     assert answers[0].traj_solved == 2
+
+
+def test_shared_state_dispatches_in_parallel_while_keeping_one_active_request_per_terminal() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    first_terminal = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[0],
+        focus=RepairFocus.BAD_CALL_FIX,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3],
+    )
+    second_same_terminal = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[1],
+        focus=RepairFocus.GENERIC_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3],
+    )
+
+    root_b, nodes_b = _build_agent_chain(
+        actions=[{"name": "move"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED)],
+    )
+    assert root_b is not None
+    other_terminal = _make_request(
+        terminal_node=nodes_b[-1],
+        target_node=nodes_b[-1],
+        focus=RepairFocus.GENERIC_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1],
+    )
+
+    coach.shared_state.add_novel_trajectory(first_terminal)
+    coach.shared_state.add_novel_trajectory(second_same_terminal)
+    coach.shared_state.add_novel_trajectory(other_terminal)
+
+    dispatchable = coach.shared_state.get_for_coaching(2)
+
+    assert dispatchable == [first_terminal, other_terminal]
+    assert coach.shared_state.get_waiting_ids_view() == [second_same_terminal]
+    assert set(coach.shared_state.get_running_requests_view().keys()) == {
+        first_terminal.request_id,
+        other_terminal.request_id,
+    }
+
+
+def test_complete_request_keeps_other_running_requests_alive() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    winner = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[1],
+        focus=RepairFocus.BAD_CALL_FIX_WITH_RECOVERY,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3],
+    )
+    _, nodes_b = _build_agent_chain(
+        actions=[{"name": "scan"}, {"name": "move"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    losing_running = _make_request(
+        terminal_node=nodes_b[-1],
+        target_node=nodes_b[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 2],
+    )
+
+    coach.shared_state.ensure_request_running(winner)
+    coach.shared_state.ensure_request_running(losing_running)
+
+    winner_outcome = coach._complete_request(
+        winner,
+        fixed_node=nodes[1],
+        main=None,
+    )
+    buffered_after_winner = coach.shared_state.get_waiting_answer()
+    remaining_running = coach.shared_state.get_running_requests_view()
+
+    other_outcome = coach._complete_request(
+        losing_running,
+        fixed_node=nodes_b[-1],
+        main=None,
+    )
+    buffered_after_other = coach.shared_state.get_waiting_answer()
+
+    assert winner_outcome.pruned_waiting == 0
+    assert winner_outcome.traj_solved == 1
+    assert len(buffered_after_winner) == 1
+    assert buffered_after_winner[0].traj_solved == 1
+    assert set(remaining_running.keys()) == {losing_running.request_id}
+
+    assert other_outcome.pruned_waiting == 0
+    assert other_outcome.traj_solved == 1
+    assert len(buffered_after_other) == 1
+    assert buffered_after_other[0].traj_solved == 1
 
 
 # CoachingManager forwarding: enqueueing should preserve the number of produced

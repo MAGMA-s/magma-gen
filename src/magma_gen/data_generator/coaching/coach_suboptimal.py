@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Optional, Union
+from typing import List, Optional
 from concurrent.futures import Future
 from .coach_base import SharedCoachingState
 from magma_core.utils.text_utils import extract_json_from_answer
@@ -12,26 +12,31 @@ from magma_core.protocol.payload.sub_optimal_coaching import (
     SubOptimalFixPayload,
 )
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
-from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, MemorizerNode
+from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 
 from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 
-from .coach_base import BaseCoach
+from .coach_base import BaseCoach, CoachTarget, CoachingBuildContext
 
 class SuboptimalCoaching(BaseCoach):
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.logger = logging.getLogger("COACHING.SUBOPTIMAL")
-        self.fixed_node: Optional[Union[AgentNode, CommanderNode, MemorizerNode]] = None
+        self.fixed_node: Optional[CoachTarget] = None
 
-    def build_payload(self, request : CoachingRequest, task_description : str) -> bool:
+    def build_payload(
+        self,
+        request : CoachingRequest,
+        context: CoachingBuildContext,
+    ) -> bool:
         if request.terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
             raise RuntimeError(f"Unexpected request family {request.terminal_event} for suboptimal coach")
         if request.focus != RepairFocus.GENERIC_DIVERGENCE:
             raise RuntimeError(f"Unexpected focus {request.focus} for suboptimal coach")
 
+        task_description = self._require_task_description(context)
         enriched_task_description = self._enrich_stage_description(
             task_description,
             request.error_descriptions,
@@ -46,12 +51,15 @@ class SuboptimalCoaching(BaseCoach):
             id=0
         )
 
+        self._set_request(request)
         self.shared_state.submit(payload, callback=self._on_task_diagnostic)
         return True
     
     def _on_task_diagnostic(self, fut : Future):
         i, list_messages = fut.result()
-        request = self.shared_state.get_active_request()
+        if self.request is None:
+            raise RuntimeError("Suboptimal diagnostic callback lost track of its request")
+        request = self.request
         if request.terminal_event != CoachingTerminalEvent.FINISH_SUBOPTIMAL:
             raise RuntimeError("A bad coaching request reached the suboptimal coach")
         try:
@@ -96,6 +104,7 @@ class SuboptimalCoaching(BaseCoach):
         except Exception as e:
             self.logger.warning("Coaching of node %d fail due to %s", request.terminal_node.id, e)
             self.fixed_node = None
+            self.request = None
             self._abort_request(request)
             return
 
@@ -113,13 +122,16 @@ class SuboptimalCoaching(BaseCoach):
     
     def _on_correction(self, fut : Future):
         i, result = fut.result()
-        request = self.shared_state.get_active_request()
+        if self.request is None:
+            raise RuntimeError("Suboptimal correction callback lost track of its request")
+        request = self.request
 
         try:
             new_answer = extract_json_from_answer(result, "CORRECTED_ANSWER")
         except:
             selected_fixed_node = self.fixed_node
             self.fixed_node = None
+            self.request = None
             self._abort_request(request, fixed_node=selected_fixed_node)
             target_node_id = (
                 request.target_node.get_id()
@@ -133,7 +145,7 @@ class SuboptimalCoaching(BaseCoach):
             return 
         
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
-        waiting_before, pruned_waiting = self._complete_request(
+        outcome = self._complete_request(
             request,
             fixed_node=fixed_node,
             main=NodeInjection(
@@ -144,8 +156,9 @@ class SuboptimalCoaching(BaseCoach):
         self.logger.info(
             "Completed suboptimal coaching for fixed_node=%d traj_solved=%d pruned_waiting=%d waiting_before=%d",
             fixed_node.get_id(),
-            pruned_waiting + 1,
-            pruned_waiting,
-            waiting_before,
+            outcome.traj_solved,
+            outcome.pruned_waiting,
+            outcome.waiting_before,
         )
         self.fixed_node = None
+        self.request = None

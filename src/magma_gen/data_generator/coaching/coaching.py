@@ -11,12 +11,22 @@ from .coach_suboptimal import SuboptimalCoaching
 from .coach_failure import FailureCoaching
 from .coach_format import FormatCoaching
 from .coach_recovery import RecoveryCoaching
-from .coach_base import SharedCoachingState
+from .coach_base import BaseCoach, CoachingBuildContext, SharedCoachingState
 from .coach_structure import CoachingRequest, CoachingTerminalEvent, require_coach_name
 from .router import CoachingRouter
 
 from typing import Dict, List, Optional, Union
-import threading, logging, time
+import threading, logging
+
+
+COACH_REGISTRY: Dict[str, type[BaseCoach]] = {
+    "bad_call": BadCallCoaching,
+    "suboptimal": SuboptimalCoaching,
+    "format": FormatCoaching,
+    "failure": FailureCoaching,
+    "recovery": RecoveryCoaching,
+}
+
 
 class CoachingManager():
 
@@ -25,28 +35,18 @@ class CoachingManager():
     _current_task_description : Dict
     _tools : List
     router: CoachingRouter
-
-    # Coaches
-    bad_call_coach : BadCallCoaching
-    suboptimal_coach : SuboptimalCoaching
-    failure_coach : FailureCoaching
-    recovery_coach : RecoveryCoaching
-    format_coach : FormatCoaching
     active : bool
 
     def __init__(self, ollama_worker : LMWorker | LMWorkerPool) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
-        self.bad_call_coach = BadCallCoaching(self.shared_state)
-        self.suboptimal_coach = SuboptimalCoaching(self.shared_state)
-        self.failure_coach = FailureCoaching(self.shared_state)
-        self.recovery_coach = RecoveryCoaching(self.shared_state)
-        self.format_coach = FormatCoaching(self.shared_state)
         self.router = CoachingRouter()
         self.reset()
         self.logger = logging.getLogger("COACHING")
+        self.max_parallel_requests = ollama_worker.get_capacity()
 
         self.thread_running = False
-        self.thread = threading.Thread(target=self._periodic_coaching, args=(5,), daemon=True)
+        self._thread_started = False
+        self.thread = threading.Thread(target=self._periodic_coaching, daemon=True)
         self.thread_exception = None
         self.exception_lock = threading.Lock()
 
@@ -58,89 +58,95 @@ class CoachingManager():
         self._tools = tools
         self.router.set_descriptions(desc)
 
-    def dispatch_request(self, request: CoachingRequest) -> None:
-        if not self.shared_state.someone_coaching():
-            self.shared_state.set_active_request(request)
-        else:
-            active_request = self.shared_state.get_active_request()
-            if active_request is not request:
-                raise RuntimeError("Trying to dispatch a coaching request while another one is active")
+    def _build_coach_session(self, coach_name: str) -> BaseCoach:
+        try:
+            coach_cls = COACH_REGISTRY[coach_name]
+        except KeyError as exc:
+            raise RuntimeError(f"Unknown coach '{coach_name}'") from exc
+        return coach_cls(self.shared_state)
 
+    def _build_coach_context(self, request: CoachingRequest) -> CoachingBuildContext:
+        stages_description = self._current_task_description["stages_description"]
+        goal_description = None
+        if 0 <= request.stage_id < len(stages_description):
+            goal_description = stages_description[request.stage_id].get("goal_description")
+
+        return CoachingBuildContext(
+            task_description=self._current_task_description.get("task_description"),
+            goal_description=goal_description,
+            tools=self._tools,
+            stages_description=stages_description,
+        )
+
+    def dispatch_request(self, request: CoachingRequest) -> None:
+        self.shared_state.ensure_request_running(request)
         try:
             coach_name = require_coach_name(request.terminal_event, request.focus)
-            stages_description = self._current_task_description["stages_description"]
-            goal_description = stages_description[request.stage_id]["goal_description"]
-            if coach_name == "bad_call":
-                self.bad_call_coach.build_payload(
-                    request,
-                    goal_description,
-                    self._tools,
-                    stages_description,
-                )
-            elif coach_name == "suboptimal":
-                self.suboptimal_coach.build_payload(
-                    request,
-                    self._current_task_description["task_description"],
-                )
-            elif coach_name == "format":
-                self.format_coach.build_payload(
-                    request,
-                    goal_description,
-                    self._tools,
-                )
-            elif coach_name == "failure":
-                self.failure_coach.build_payload(
-                    request,
-                    goal_description,
-                    self._tools,
-                    stages_description,
-                )
-            elif coach_name == "recovery":
-                self.recovery_coach.build_payload(
-                    request,
-                    goal_description,
-                    self._tools,
-                )
-            else:
-                raise RuntimeError(f"Unknown coach '{coach_name}'")
+            coach_session = self._build_coach_session(coach_name)
+            coach_session.build_payload(
+                request,
+                self._build_coach_context(request),
+            )
         except Exception:
-            active_request = None
-            if self.shared_state.someone_coaching():
-                active_request = self.shared_state.get_active_request()
-            if active_request is request:
-                self.shared_state.clear_active_request()
+            self.shared_state.discard_request(request)
             raise
 
-    def _periodic_coaching(self, interval : float):
+    def _periodic_coaching(self):
         self.thread_running = True
         try:
             while self.thread_running:
-                start_time = time.time()
-                if self.active:
-                    if not self.shared_state.someone_coaching():
-                        request = self.shared_state.get_for_coaching()
-                        if request is not None:
-                            waiting_count, _, waiting_answer_count = self.shared_state.get_pending_summary()
-                            self.logger.info(
-                                "Start coaching type=%s node=%d target=%d stage=%d traj=%s waiting=%d buffered_results=%d",
-                                request.coaching_type,
-                                request.terminal_node.get_id(),
-                                request.target_node.get_id(),
-                                request.stage_id,
-                                request.traj_id,
-                                waiting_count,
-                                waiting_answer_count,
+                with self.shared_state.dispatch_condition:
+                    while (
+                        self.thread_running # for security
+                        and (
+                            not self.active
+                            or not self.shared_state._has_dispatchable_request_locked(
+                                self.max_parallel_requests
                             )
-                            self.dispatch_request(request)
+                        )
+                    ):
+                        self.shared_state.dispatch_condition.wait()
 
-                elapsed = time.time() - start_time
-                sleep_time = max(0, interval - elapsed)
-                time.sleep(sleep_time)
+                if not self.thread_running:
+                    break
+                if not self.active:
+                    continue
+
+                requests = self.shared_state.get_for_coaching(self.max_parallel_requests)
+                for idx, request in enumerate(requests):
+                    waiting_count, running_count, waiting_answer_count = self.shared_state.get_pending_summary()
+                    self.logger.info(
+                        "Start coaching type=%s request_id=%d node=%d target=%d stage=%d traj=%s waiting=%d running=%d/%d buffered_results=%d",
+                        request.coaching_type,
+                        request.request_id,
+                        request.terminal_node.get_id(),
+                        request.target_node.get_id(),
+                        request.stage_id,
+                        request.traj_id,
+                        waiting_count,
+                        running_count,
+                        self.max_parallel_requests,
+                        waiting_answer_count,
+                    )
+                    try:
+                        self.dispatch_request(request)
+                    except Exception:
+                        for pending_request in requests[idx + 1:]:
+                            self.shared_state.discard_request(pending_request)
+                        raise
         except Exception as e:
             with self.exception_lock:
                 self.thread_exception = e
         
         self.thread_running = False
+
+    def _ensure_dispatcher_thread_started(self) -> None:
+        if self.thread_exception is not None:
+            raise self.thread_exception
+        if self.thread_running or self._thread_started:
+            return
+        self.thread.start()
+        self._thread_started = True
 
 
     def enqueue_terminal_node(
@@ -185,24 +191,23 @@ class CoachingManager():
             require_coach_name(request.terminal_event, request.focus)
         for request in requests:
             self.shared_state.add_novel_trajectory(request)
-        waiting_count, is_running, waiting_answer_count = self.shared_state.get_pending_summary()
+        waiting_count, running_count, waiting_answer_count = self.shared_state.get_pending_summary()
         for idx, request in enumerate(requests, start=1):
             self.logger.info(
-                "Queued coaching %d/%d type=%s node=%d target=%d stage=%d waiting=%d running=%s buffered_results=%d",
+                "Queued coaching %d/%d type=%s request_id=%d node=%d target=%d stage=%d waiting=%d running=%d/%d buffered_results=%d",
                 idx,
                 len(requests),
                 request.coaching_type,
+                request.request_id,
                 request.terminal_node.get_id(),
                 request.target_node.get_id(),
                 request.stage_id,
                 waiting_count,
-                is_running,
+                running_count,
+                self.max_parallel_requests,
                 waiting_answer_count,
             )
-        if not self.thread_running:
-            if self.thread_exception is not None:
-                raise self.thread_exception
-            self.thread.start()
+        self._ensure_dispatcher_thread_started()
 
         return len(requests)
 
@@ -218,12 +223,13 @@ class CoachingManager():
         """
         answers = self.shared_state.get_waiting_answer()
         if answers:
-            waiting_count, is_running, _ = self.shared_state.get_pending_summary()
+            waiting_count, running_count, _ = self.shared_state.get_pending_summary()
             self.logger.info(
-                "Retrieved %d completed coaching answers for reinjection (waiting=%d running=%s)",
+                "Retrieved %d completed coaching answers for reinjection (waiting=%d running=%d/%d)",
                 len(answers),
                 waiting_count,
-                is_running,
+                running_count,
+                self.max_parallel_requests,
             )
         return answers
     

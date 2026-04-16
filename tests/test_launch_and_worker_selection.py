@@ -32,6 +32,11 @@ class _FakeLMWorker:
 
 @pytest.fixture
 def _stub_magma_scenarios(monkeypatch):
+    for module_name in list(sys.modules):
+        if module_name == "magma_gen.data_generator.managers" or module_name.startswith(
+            "magma_gen.data_generator.managers."
+        ):
+            sys.modules.pop(module_name, None)
     fake_module = types.ModuleType("magma_scenarios")
     fake_module.load_preset = lambda value: value
     fake_module.load_definition = lambda value: value
