@@ -16,7 +16,7 @@ from ..generic_end import BaseNodeEndManager
 
 from magma_core.base.data_structures import StatusReturn
 from magma_core.protocol.payload.coaching_payload import CleanMemoryPayload
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.utils.text_utils import transform_memorizer_output_to_json
 
 @dataclass
@@ -32,7 +32,7 @@ class DualNodeEndManager(BaseNodeEndManager):
     memory_pending : Dict[int, PendingMemory] # A dict containing commander node to which we are generating a memory update using Coach directly (either cleaning stage or correction)
     mem_lock = threading.Lock()
 
-    def __init__(self, graph_manager: BaseGraphManager, coaching_manager: Optional[CoachingManager], ollama_worker: LMWorker, counter_manager: CounterManager) -> None:
+    def __init__(self, graph_manager: BaseGraphManager, coaching_manager: Optional[CoachingManager], ollama_worker: LMWorker | LMWorkerPool, counter_manager: CounterManager) -> None:
         super().__init__(graph_manager, coaching_manager, ollama_worker, counter_manager)
         self.memory_pending = {}
 
@@ -210,7 +210,7 @@ class DualNodeEndManager(BaseNodeEndManager):
 
 
     def _generate_memory(self, fut : Future):
-
+        raise NotImplementedError()
         i, result = fut.result()
 
         try:

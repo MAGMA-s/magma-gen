@@ -19,12 +19,9 @@ class MemorizerNode(Node):
     bad_answer : str
 
     child : SituationNode
-    coached : bool
-
     def __init__(self, parent : CommanderNode, output : Union[Dict,List[Dict]]) -> None:
         super().__init__()
         self.parent = parent
-        self.coached = False
         self.bad_answer = "none"
         if isinstance(output, Dict):
             self.add = output.get("add",[])
@@ -67,8 +64,9 @@ class MemorizerNode(Node):
     def get_stage_id(self) -> int:
         return self.parent.get_stage_id()
     
-    def mark_as_coached(self):
-        self.coached = True
+    @property
+    def coached(self) -> bool:
+        return self.is_generated_by_coaching()
     
 class SituationNode(Node):
 

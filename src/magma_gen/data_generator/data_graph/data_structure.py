@@ -28,9 +28,12 @@ class NodeInjection:
 @dataclass
 class FixedAnswer:
     fixed_node : Node
-    traj_solved : int
-    main: Optional[NodeInjection] = None
-    extras: list[NodeInjection] = field(default_factory=list)
+    traj_solved : int # number of traj removed from the waiting list
+    coaching_type: str # The type of coaching
+    applies_trajectory_diagnostic: bool = False # Is True if the correction come from a DIAGNOSTIC
+
+    main: Optional[NodeInjection] = None # the main correction
+    extras: list[NodeInjection] = field(default_factory=list) # additional ones
     
 
 @dataclass

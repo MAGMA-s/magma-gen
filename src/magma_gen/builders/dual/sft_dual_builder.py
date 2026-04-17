@@ -122,7 +122,8 @@ class SFT_DUAL_Builder(DualAgentDatasetBuilder):
             self._send_to_workers(payload)
 
         if len(scores) != 0:       
-            if len(data["answers"]) == 1 and data["answers"][0].get("is_coached",False):
+            coaching = data["answers"][0].get("coaching", {}) if len(data["answers"]) == 1 else {}
+            if len(data["answers"]) == 1 and coaching.get("type_coaching") is not None:
                 # Edge case when a data is coached
                 new = self._randomize_commander(config['tools'], data['situation'], data['answers'][0]["data"])
                 out.extend(new)

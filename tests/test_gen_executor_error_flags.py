@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from magma_core.base.data_structures import StageState, ToolErrorFlag
+from magma_core.base.data_structures import StageState, StageSuccess, ToolErrorFlag
 from magma_gen.executor.gen_executor import ToolsGenExecutor
 
 
@@ -27,7 +27,7 @@ class _FakeScalar:
 
 
 class _FakeToolInfos:
-    def __init__(self, flag: ToolErrorFlag) -> None:
+    def __init__(self, flag: ToolErrorFlag, *, must_fail_stage: bool = False) -> None:
         self.node_id = 99
         self.current_task_stage = 0
         self.current_agent_step = 1
@@ -35,6 +35,7 @@ class _FakeToolInfos:
         self.error_state = {}
         self.tool_robots = [object()]
         self._flag = flag
+        self._must_fail_stage = must_fail_stage
 
     def compute_tool_results(self, obs):
         return False
@@ -44,6 +45,9 @@ class _FakeToolInfos:
 
     def is_full_error(self) -> bool:
         return False
+
+    def has_terminal_tool_failure(self) -> bool:
+        return self._must_fail_stage
 
     def build_return(self):
         return [False], "failed", []
@@ -75,10 +79,15 @@ class _FakeEnvExecutionManager:
 
 
 class _FakeTaskRef:
+    def __init__(self, *, text_only: bool = False, allow_tools_before_answer: bool = False) -> None:
+        self._text_only = text_only
+        self.stages = [SimpleNamespace(allow_tools_before_answer=allow_tools_before_answer)]
+        self.name = "fake-task"
+
     _default_env_state = {}
 
     def is_stage_text_only(self, stage_id: int) -> bool:
-        return False
+        return self._text_only
 
     def get_stage_state(self, stage_id: int, agent_step: int, optional_log=None, error_state=None):
         return StageState.OPTIMAL
@@ -88,6 +97,9 @@ class _FakeTaskRef:
 
     def get_init_situation(self, stage_id: int):
         return object()
+
+    def get_stage_rule(self, stage_id: int):
+        return "answer must be correct"
 
     def verif_stage_env_completion(self, stage_id, obs, env_ids):
         return [_FakeScalar(0) for _ in env_ids]
@@ -102,16 +114,26 @@ class _FakeTaskRef:
         return False
 
 
-def _build_executor(snapshot) -> ToolsGenExecutor:
+def _build_executor(
+    snapshot,
+    *,
+    text_only: bool = False,
+    allow_tools_before_answer: bool = False,
+) -> ToolsGenExecutor:
     executor = ToolsGenExecutor.__new__(ToolsGenExecutor)
     executor.tmp_empty_tool = []
     executor.tmp_verified_tool = {}
     executor.verif_lock = threading.Lock()
     executor.randomized = False
-    executor.task_ref = _FakeTaskRef()
+    executor.task_ref = _FakeTaskRef(
+        text_only=text_only,
+        allow_tools_before_answer=allow_tools_before_answer,
+    )
     executor.env_execution_manager = _FakeEnvExecutionManager(snapshot)
     executor.env = SimpleNamespace(get_state_dict=lambda: {})
     executor.trajectory_converter = SimpleNamespace(agents_name=["robot"])
+    executor.worker = SimpleNamespace(submit=lambda payload, callback: None)
+    executor.tool_in_verif = {}
     executor._log_executor_end = lambda *args, **kwargs: None
     return executor
 
@@ -147,3 +169,66 @@ def test_verif_ended_tool_soft_reset_policy(
     executor.verif_ended_tool(obs={})
 
     assert executor.env_execution_manager.captured_soft_reset == expected_soft_reset
+
+
+def test_verif_ended_tool_text_only_stage_still_auto_fails() -> None:
+    executor = _build_executor(
+        {0: _FakeToolInfos(ToolErrorFlag.BAD_CALL)},
+        text_only=True,
+    )
+
+    out = executor.verif_ended_tool(obs={})
+
+    assert out[99].stage_success == StageSuccess.FAILED
+    assert out[99].reward == 0
+
+
+def test_verif_ended_tool_tool_assisted_text_stage_returns_ongoing_feedback() -> None:
+    executor = _build_executor(
+        {0: _FakeToolInfos(ToolErrorFlag.BAD_CALL)},
+        text_only=True,
+        allow_tools_before_answer=True,
+    )
+
+    out = executor.verif_ended_tool(obs={})
+
+    assert out[99].stage_success == StageSuccess.ONGOING
+    assert out[99].reward == 0
+    assert out[99].result == [False]
+    assert executor.env_execution_manager.captured_soft_reset == [False]
+
+
+def test_verif_ended_tool_tool_assisted_text_stage_can_mark_terminal_failure() -> None:
+    executor = _build_executor(
+        {0: _FakeToolInfos(ToolErrorFlag.BAD_CALL, must_fail_stage=True)},
+        text_only=True,
+        allow_tools_before_answer=True,
+    )
+
+    out = executor.verif_ended_tool(obs={})
+
+    assert out[99].stage_success == StageSuccess.FAILED
+    assert out[99].error_flags == [ToolErrorFlag.BAD_CALL]
+
+
+def test_check_empty_tool_tool_assisted_text_stage_still_uses_judge() -> None:
+    submissions = []
+    executor = _build_executor({}, text_only=True, allow_tools_before_answer=True)
+    executor.worker = SimpleNamespace(submit=lambda payload, callback: submissions.append((payload, callback)))
+    executor.tmp_empty_tool = [
+        SimpleNamespace(
+            node_id=12,
+            answer=SimpleNamespace(
+                get_tool_call=lambda: SimpleNamespace(get_names=lambda: [None]),
+                say="final answer",
+            ),
+            current_agent_step=2,
+            current_task_stage=0,
+        )
+    ]
+
+    out = executor._check_empty_tool()
+
+    assert out == {}
+    assert len(submissions) == 1
+    assert 12 in executor.tool_in_verif

@@ -14,21 +14,15 @@ from magma_core.protocol.payload.bad_call_coaching import (
     BadCallFixPayload,
     BadCallRecoveryPayload,
 )
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
-from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
-from magma_gen.data_generator.data_graph.node import RunningNode
-from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
+from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
 
-from .coach_base import BaseCoach, SharedCoachingState
-from .coach_structure import CoachingRequest, RepairFocus, TrajectoryStep
-
-
-BadCallTarget = Union[AgentNode, CommanderNode]
+from .coach_base import BaseCoach, CoachTarget, CoachingBuildContext, SharedCoachingState
+from .coach_structure import CoachingRequest, RepairFocus
 
 
 class BadCallCoaching(BaseCoach):
     current_payload: Optional[BadCallDiagnosticPayload]
-    fixed_node: Optional[BadCallTarget]
+    fixed_node: Optional[CoachTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
@@ -42,9 +36,7 @@ class BadCallCoaching(BaseCoach):
     def build_payload(
         self,
         request: CoachingRequest,
-        goal_description: str,
-        tools: List,
-        stages_description: List,
+        context: CoachingBuildContext,
     ) -> bool:
         if request.focus not in {
             RepairFocus.BAD_CALL_FIX,
@@ -52,14 +44,16 @@ class BadCallCoaching(BaseCoach):
         }:
             raise RuntimeError(f"Unexpected focus {request.focus} for bad-call coach")
 
-        if not isinstance(request.target_node, (AgentNode, CommanderNode)):
-            raise RuntimeError("Bad-call coaching expects an agent or commander target")
+        target_node = self._require_coach_target(
+            request.target_node,
+            "Bad-call coaching expects an agent or commander target",
+        )
 
         stage_description = self._enrich_stage_description(
-            goal_description,
+            context.goal_description,
             request.error_descriptions,
         )
-        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, stages_description)
+        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, context.stages_description)
         payload = BadCallDiagnosticPayload(
             stage_description=stage_description,
             model_answer=request.target_node.get_data(),
@@ -68,16 +62,16 @@ class BadCallCoaching(BaseCoach):
                 request.target_node.get_id(),
             ),
             memory=set_of_constraints,
-            tools=tools,
-            attributes=request.target_node.get_situation().attributes,
+            tools=context.tools,
+            attributes=target_node.get_situation().attributes,
             id=0,
         )
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new bad-call payload while one is still active")
 
+        self._set_request(request)
         self.current_payload = payload
-        self.fixed_node = request.target_node
-        self._reset_recovery_state()
+        self.fixed_node = target_node
         self.shared_state.submit(payload, callback=self._on_bad_call_diagnostic)
         return True
 
@@ -85,8 +79,10 @@ class BadCallCoaching(BaseCoach):
         _, list_messages = fut.result()
         if self.current_payload is None:
             raise RuntimeError("Getting a bad-call diagnostic but current payload is None")
+        if self.request is None:
+            raise RuntimeError("Bad-call diagnostic callback lost track of its request")
 
-        request = self.shared_state.get_sended_view()
+        request = self.request
         fix_payload = BadCallFixPayload(
             query=self.current_payload.interaction_history,
             old_messages=list_messages,
@@ -117,15 +113,17 @@ class BadCallCoaching(BaseCoach):
 
     def _on_bad_call_fix(self, fut: Future) -> None:
         _, out = fut.result()
-        request = self.shared_state.get_sended_view()
-        parsed_answer = self._parse_corrected_answer(out)
+        if self.request is None:
+            raise RuntimeError("Bad-call fix callback lost track of its request")
+        request = self.request
+        parsed_answer = self._parse_json_answer(out)
         if parsed_answer is None:
             self.logger.warning(
                 "Bad-call coaching of node %d failed because the corrected answer is invalid",
                 request.target_node.get_id(),
             )
-            self._reset_bad_call_state()
-            self.shared_state.force_stop_coaching()
+            selected_fixed_node = self.fixed_node
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         self._finalize_bad_call_answer(
@@ -154,7 +152,7 @@ class BadCallCoaching(BaseCoach):
         branch_name: str,
         raw_output: str,
     ) -> Optional[Dict[str, Optional[Dict[str, Any]]]]:
-        parsed_answer = self._parse_corrected_answer(raw_output)
+        parsed_answer = self._parse_json_answer(raw_output)
         with self._branch_lock:
             self._branch_outputs[branch_name] = parsed_answer
             if {"fix", "recovery"} - self._branch_outputs.keys():
@@ -167,7 +165,9 @@ class BadCallCoaching(BaseCoach):
         self,
         branch_outputs: Dict[str, Optional[Dict[str, Any]]],
     ) -> None:
-        request = self.shared_state.get_sended_view()
+        if self.request is None:
+            raise RuntimeError("Bad-call recovery callback lost track of its request")
+        request = self.request
         fix_answer = branch_outputs.get("fix")
         recovery_answer = branch_outputs.get("recovery")
         if fix_answer is None or recovery_answer is None or self._recovery_status_dict is None:
@@ -175,8 +175,8 @@ class BadCallCoaching(BaseCoach):
                 "Bad-call recovery coaching of node %d failed because one corrected answer is invalid",
                 request.target_node.get_id(),
             )
-            self._reset_bad_call_state()
-            self.shared_state.force_stop_coaching()
+            selected_fixed_node = self.fixed_node
+            self._abort_request(request, fixed_node=selected_fixed_node)
             return
 
         self._finalize_bad_call_answer(
@@ -202,38 +202,22 @@ class BadCallCoaching(BaseCoach):
         main: NodeInjection,
         extras: List[NodeInjection],
     ) -> None:
-        to_remove: List[CoachingRequest] = []
-        waitings = self.shared_state.get_waiting_ids_view()
-        for waiting in waitings:
-            if (
-                waiting.terminal_node.get_id() == request.terminal_node.get_id()
-                and waiting.target_node.get_id() == request.target_node.get_id()
-                and waiting.focus == request.focus
-                and waiting.terminal_event == request.terminal_event
-            ):
-                to_remove.append(waiting)
-
         fixed_node = self._require_selected_fixed_node(request, self.fixed_node)
+        outcome = self._complete_request(
+            request,
+            fixed_node=fixed_node,
+            main=main,
+            extras=extras,
+        )
         self.logger.info(
             "Completed bad-call coaching for node=%d stage=%d focus=%s traj_solved=%d pruned_waiting=%d waiting_before=%d",
             fixed_node.get_id(),
             request.stage_id,
             request.focus.value,
-            len(to_remove) + 1,
-            len(to_remove),
-            len(waitings),
+            outcome.traj_solved,
+            outcome.pruned_waiting,
+            outcome.waiting_before,
         )
-        self._reset_bad_call_state()
-        self.shared_state.add_fixed_answer(
-            FixedAnswer(
-                fixed_node=fixed_node,
-                traj_solved=len(to_remove) + 1,
-                main=main,
-                extras=extras,
-            ),
-            to_remove,
-        )
-        self.historic.append(request.terminal_node.get_id())
 
     def _get_recovery_context(
         self,
@@ -266,40 +250,3 @@ class BadCallCoaching(BaseCoach):
             return json.dumps(request.status_dict, ensure_ascii=False), request.status_dict
 
         raise RuntimeError("Unable to recover the bad-call recovery step for the selected request")
-
-    def _parse_corrected_answer(self, raw_output: str) -> Optional[Dict[str, Any]]:
-        try:
-            out_dict = json.loads(raw_output)
-        except Exception:
-            return None
-
-        think = out_dict.get("think")
-        say = out_dict.get("say")
-        if think is None or say is None or "action" not in out_dict:
-            return None
-
-        action = out_dict["action"]
-        if isinstance(action, list):
-            if len(action) == 0:
-                action = {}
-            else:
-                action = action[0]
-
-        if not isinstance(action, dict):
-            return None
-
-        return {
-            "think": think,
-            "say": say,
-            "action": action,
-        }
-
-    def _reset_recovery_state(self) -> None:
-        with self._branch_lock:
-            self._branch_outputs.clear()
-        self._recovery_status_dict = None
-
-    def _reset_bad_call_state(self) -> None:
-        self.current_payload = None
-        self.fixed_node = None
-        self._reset_recovery_state()

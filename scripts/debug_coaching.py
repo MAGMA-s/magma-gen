@@ -4,7 +4,7 @@
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from magma_core.configs import MAGMAConfig
 from magma_gen.data_generator.coaching.debug import CoachingDebugRunner, TracingLMWorker
@@ -63,6 +63,17 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="List available debug cases and exit.",
     )
+    parser.add_argument(
+        "--show-routing-logs",
+        action="store_true",
+        help="Print captured routing logs even when requests were produced.",
+    )
+    parser.add_argument(
+        "--routing-log-file",
+        type=str,
+        default=None,
+        help="Optional file path where captured routing logs are written.",
+    )
     return parser.parse_args()
 
 
@@ -115,6 +126,86 @@ def _summarize_answer(answer: Any) -> str:
     return " | ".join(parts)
 
 
+def _normalize_coaching_flags(flags: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "type_coaching": flags.get("type_coaching"),
+        "coaching_role": flags.get("coaching_role"),
+        "diagnosed_as_faulty": bool(flags.get("diagnosed_as_faulty", False)),
+        "diagnostic_types": list(flags.get("diagnostic_types", [])),
+        "trajectory_diagnostic_applied": bool(flags.get("trajectory_diagnostic_applied", False)),
+        "coaching_attempt_ids": list(flags.get("coaching_attempt_ids", [])),
+    }
+
+
+def _get_node_coaching_flags(node) -> Dict[str, Any]:
+    coaching_info = node.get_coaching_info()
+    return _normalize_coaching_flags(
+        {
+            **node.get_coaching_dict(),
+            "coaching_role": coaching_info.coaching_role,
+            "coaching_attempt_ids": sorted(node.get_coaching_attempt_ids()),
+        }
+    )
+
+
+def _has_visible_coaching_flags(flags: Dict[str, Any]) -> bool:
+    return (
+        flags["type_coaching"] is not None
+        or flags["coaching_role"] is not None
+        or flags["diagnosed_as_faulty"]
+        or len(flags["diagnostic_types"]) > 0
+        or flags["trajectory_diagnostic_applied"]
+        or len(flags["coaching_attempt_ids"]) > 0
+    )
+
+
+def _format_coaching_flags(flags: Dict[str, Any]) -> str:
+    parts = []
+    if flags["type_coaching"] is not None:
+        parts.append(f"created={flags['type_coaching']}")
+    if flags["coaching_role"] is not None:
+        parts.append(f"role={flags['coaching_role']}")
+    if flags["diagnosed_as_faulty"]:
+        parts.append("faulty=yes")
+    if len(flags["diagnostic_types"]) > 0:
+        parts.append(f"diag_types={_format_json_inline(flags['diagnostic_types'])}")
+    if flags["trajectory_diagnostic_applied"]:
+        parts.append("traj_diag=yes")
+    if len(flags["coaching_attempt_ids"]) > 0:
+        parts.append(f"attempt_ids={_format_json_inline(flags['coaching_attempt_ids'])}")
+    if len(parts) == 0:
+        return "none"
+    return " | ".join(parts)
+
+
+def _project_fixed_node_flags(answer) -> Dict[str, Any]:
+    projected = _get_node_coaching_flags(answer.fixed_node)
+    if answer.coaching_type is None:
+        return projected
+
+    projected["diagnosed_as_faulty"] = True
+    if answer.coaching_type not in projected["diagnostic_types"]:
+        projected["diagnostic_types"].append(answer.coaching_type)
+    if answer.applies_trajectory_diagnostic:
+        projected["trajectory_diagnostic_applied"] = True
+    return projected
+
+
+def _project_created_node_flags(answer, injection) -> Dict[str, Any]:
+    projected_fixed = _project_fixed_node_flags(answer)
+    return {
+        "type_coaching": answer.coaching_type or "legacy:reinjected",
+        "coaching_role": injection.anchor.value,
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": (
+            injection.anchor == ReinjectionAnchor.FIXED_NODE
+            and projected_fixed["trajectory_diagnostic_applied"]
+        ),
+        "coaching_attempt_ids": [],
+    }
+
+
 def _find_step_index(request, node_id: int) -> Optional[int]:
     for idx, step in enumerate(request.steps):
         if step.node.get_id() == node_id:
@@ -159,11 +250,20 @@ def _format_trajectory_step(
     if node_id == fixed_node_id:
         markers.append("fixed_answer_node")
     marker_text = f" [{' | '.join(markers)}]" if len(markers) > 0 else ""
+    state_parts = []
+    if not step.diagnosable:
+        state_parts.append("diagnosable=no")
+    if not step.in_current_stage:
+        state_parts.append("current_stage=no")
+    node_flags = _get_node_coaching_flags(step.node)
+    if _has_visible_coaching_flags(node_flags):
+        state_parts.append(f"flags={_format_coaching_flags(node_flags)}")
+    state_text = f" | {' | '.join(state_parts)}" if len(state_parts) > 0 else ""
     prefix = ">>" if node_id == fixed_node_id else "  "
     return (
         f"{prefix} step[{step_idx}] "
         f"node={node_id} stage={step.node.get_stage_id()} "
-        f"{_summarize_answer(step.answer)}{marker_text}"
+        f"{_summarize_answer(step.answer)}{marker_text}{state_text}"
     )
 
 
@@ -212,19 +312,42 @@ def _print_fixed_answer_debug(result, answer) -> None:
 
     if len(injections) == 0:
         print("    - no reinjected node was produced")
-        return
+    else:
+        for label, injection in injections:
+            print(
+                f"    - {label}: anchor={injection.anchor.value} "
+                f"send_to_execution={'yes' if injection.send_to_execution else 'no'}"
+            )
+            print(f"      effect: {_describe_injection_effect(injection, fixed_node_id)}")
+            print(f"      answer: {_summarize_answer(injection.answer)}")
+            if injection.status_dict is not None:
+                print("      status_dict:")
+                for line in _format_json(injection.status_dict).splitlines():
+                    print(f"        {line}")
 
+    print("  Flag preview after add_coaching_nodes:")
+    print(
+        "    - "
+        f"fixed_node current: {_format_coaching_flags(_get_node_coaching_flags(answer.fixed_node))}"
+    )
+    print(
+        "    - "
+        f"fixed_node after reinjection: {_format_coaching_flags(_project_fixed_node_flags(answer))}"
+    )
     for label, injection in injections:
         print(
-            f"    - {label}: anchor={injection.anchor.value} "
-            f"send_to_execution={'yes' if injection.send_to_execution else 'no'}"
+            "    - "
+            f"{label} created node: {_format_coaching_flags(_project_created_node_flags(answer, injection))}"
         )
-        print(f"      effect: {_describe_injection_effect(injection, fixed_node_id)}")
-        print(f"      answer: {_summarize_answer(injection.answer)}")
-        if injection.status_dict is not None:
-            print("      status_dict:")
-            for line in _format_json(injection.status_dict).splitlines():
-                print(f"        {line}")
+
+
+def _print_multiline_block(label: str, value: Optional[str], *, empty_label: str) -> None:
+    print(label)
+    if value is None or value == "":
+        print(f"  {empty_label}")
+        return
+    for line in str(value).splitlines() or [""]:
+        print(f"  {line}")
 
 
 def _print_available_cases() -> None:
@@ -244,6 +367,28 @@ def _print_requests(case_name: str, requests) -> None:
         )
 
 
+def _format_log_entry(entry) -> str:
+    return f"[{entry.level_name}] {entry.logger_name}: {entry.message}"
+
+
+def _print_routing_logs(logs) -> None:
+    print()
+    print("Routing logs:")
+    if len(logs) == 0:
+        print("  <no routing log captured>")
+        return
+    for entry in logs:
+        print(f"  {_format_log_entry(entry)}")
+
+
+def _write_routing_logs(logs, path: Path) -> None:
+    lines = [_format_log_entry(entry) for entry in logs]
+    content = "\n".join(lines)
+    if content != "":
+        content += "\n"
+    path.write_text(content, encoding="utf-8")
+
+
 def _print_result(result) -> None:
     print()
     print(
@@ -258,12 +403,17 @@ def _print_result(result) -> None:
         print(f"Payload class: {trace.payload_class}")
         print(f"Augment type: {trace.augment_type}")
         print(f"Payload id: {trace.payload_id}")
-        print("Payload:")
-        print(_format_json(trace.payload_dict or {}))
-        print("Prompt:")
-        print(_format_value(trace.prompt))
-        print("Raw response:")
-        print(_format_value(trace.raw_response))
+        _print_multiline_block("Prompt:", trace.prompt, empty_label="<prompt unavailable>")
+        _print_multiline_block(
+            "Assistant content:",
+            trace.assistant_content,
+            empty_label="<content unavailable>",
+        )
+        _print_multiline_block(
+            "Assistant reasoning:",
+            trace.assistant_reasoning,
+            empty_label="<reasoning unavailable>",
+        )
         if trace.error is not None:
             print("Error:")
             print(trace.error)
@@ -306,11 +456,19 @@ def main() -> int:
     runner = CoachingDebugRunner(worker)
 
     requests = runner.build_requests(case)
+    routing_logs = runner.get_last_build_logs()
+    if args.routing_log_file is not None:
+        routing_log_path = Path(args.routing_log_file)
+        _write_routing_logs(routing_logs, routing_log_path)
+        print(f"Routing logs written to: {routing_log_path}")
     if len(requests) == 0:
         _print_requests(args.case, requests)
+        _print_routing_logs(routing_logs)
         raise RuntimeError(f"Debug case '{args.case}' did not produce any coaching request")
 
     _print_requests(args.case, requests)
+    if args.show_routing_logs:
+        _print_routing_logs(routing_logs)
 
     if len(requests) > 1 and args.request_index is None:
         print()

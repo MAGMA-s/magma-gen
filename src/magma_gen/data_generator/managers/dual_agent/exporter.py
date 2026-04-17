@@ -47,7 +47,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_f
                     "type" : child.stage_end,
                     "file" : f,
                     "score" : score.to_dict(),
-                    "is_coached": child.coached_node
+                    "coaching": child.get_coaching_dict(),
                 })
             data = {
                 "situation" : s_data,
@@ -86,7 +86,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], commander_f
                     "data" : m_node.get_data(),
                     "file" : f,
                     "score" : score.to_dict(),
-                    "is_coached": m_node.coached
+                    "coaching": m_node.get_coaching_dict(),
                 })
                     
             data = {

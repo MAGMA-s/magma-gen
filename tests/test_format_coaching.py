@@ -15,6 +15,7 @@ selection itself is covered by ``test_coaching_debug_runner.py``.
 """
 
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -22,6 +23,8 @@ from queue import Queue
 from types import SimpleNamespace
 
 from magma_core.base.data_structures import Situation, UserInstruction
+from magma_gen.builders.dual.sft_dual_builder import SFT_DUAL_Builder
+from magma_gen.builders.single.sft_single_agent_builder import SFT_SA_Builder
 from magma_gen.data_generator.coaching.coach_format import FormatCoaching
 from magma_gen.data_generator.coaching.coaching import CoachingManager
 from magma_gen.data_generator.coaching.coach_structure import (
@@ -29,12 +32,22 @@ from magma_gen.data_generator.coaching.coach_structure import (
     RepairFocus,
 )
 from magma_gen.data_generator.coaching.router import CoachingRouter
-from magma_gen.data_generator.data_graph import FixedAnswer, NodeInjection, ReinjectionAnchor
+from magma_gen.data_generator.data_graph import (
+    FixedAnswer,
+    NodeInjection,
+    NodeResult,
+    ReinjectionAnchor,
+    StageStat,
+)
 from magma_gen.data_generator.data_graph.single_agent_node import (
     AgentNode,
     CompleteSituationNode as SingleSituationNode,
 )
-from magma_gen.data_generator.data_graph.dual_agent_node import CompleteSituationNode as DualSituationNode
+from magma_gen.data_generator.data_graph.dual_agent_node import (
+    CommanderNode,
+    CompleteSituationNode as DualSituationNode,
+    MemorizerNode,
+)
 
 _MANAGERS_PATH = Path(__file__).resolve().parents[1] / "src/magma_gen/data_generator/managers"
 _EXECUTOR_PATH = Path(__file__).resolve().parents[1] / "src" / "magma_gen" / "executor"
@@ -89,6 +102,14 @@ DualAgentManager = _load_module(
     "magma_gen.data_generator.managers.dual_agent.dual_agent",
     _MANAGERS_PATH / "dual_agent" / "dual_agent.py",
 ).DualAgentManager
+single_export_data_from_graph = _load_module(
+    "magma_gen.data_generator.managers.single_agent.exporter",
+    _MANAGERS_PATH / "single_agent" / "exporter.py",
+).export_data_from_graph
+dual_export_data_from_graph = _load_module(
+    "magma_gen.data_generator.managers.dual_agent.exporter",
+    _MANAGERS_PATH / "dual_agent" / "exporter.py",
+).export_data_from_graph
 
 
 def _make_situation(query: str) -> Situation:
@@ -100,6 +121,12 @@ def _make_situation(query: str) -> Situation:
         flag_answer_to_user=False,
         user_scenario="none",
     )
+
+
+def _make_score(*, optimal: int = 1, non_optimal: int = 0, total: int = 1) -> NodeResult:
+    score = NodeResult()
+    score.add_stage(0, StageStat(total=total, optimal=optimal, non_optimal=non_optimal))
+    return score
 
 
 def _build_single_bad_node(with_parent: bool = False) -> AgentNode:
@@ -289,6 +316,16 @@ def test_router_builds_format_request_without_step_summary() -> None:
     assert request.traj_id == [1, 2]
 
 
+def test_router_skips_format_request_for_single_generated_terminal_node() -> None:
+    bad_node = _build_single_bad_node()
+    bad_node.mark_created_by_coaching("format_error:format_fix", "fixed_node")
+    router = _build_router()
+
+    requests = router.build_format_requests(bad_node)
+
+    assert requests == []
+
+
 def test_coaching_manager_enqueue_format_node_builds_requests() -> None:
     bad_node = _build_single_bad_node()
     manager = CoachingManager(ollama_worker=_FakeWorker())  # type: ignore[arg-type]
@@ -409,6 +446,7 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="format_error:format_fix",
             main=NodeInjection(
                 answer={"think": "new-think", "say": "new-say", "action": "bad-action"},
                 anchor=ReinjectionAnchor.FIXED_NODE,
@@ -447,6 +485,7 @@ def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:recover_planner_error",
             main=NodeInjection(
                 answer={
                     "think": "recover-think",
@@ -499,6 +538,7 @@ def test_single_end_inform_recovery_is_added_without_queueing() -> None:
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:inform_planner_error",
             main=NodeInjection(
                 answer={
                     "think": "inform-think",
@@ -552,6 +592,7 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
         FixedAnswer(
             fixed_node=fixed_node,
             traj_solved=1,
+            coaching_type="failure:bad_call_fix_with_recovery",
             main=NodeInjection(
                 answer={
                     "think": "fixed-think",
@@ -588,6 +629,232 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
     assert recovery_reinjected.get_parent() is not fixed_reinjected.get_parent()
     assert counter_manager.registered == [(0, True)]
     assert counter_manager.deleted == [(0, 1)]
+
+
+def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_on_fixed_reinjection() -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            main=NodeInjection(
+                answer={
+                    "think": "fixed-think",
+                    "say": "fixed-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+            extras=[
+                NodeInjection(
+                    answer={
+                        "think": "recover-think",
+                        "say": "recover-say",
+                        "action": {"name": "take", "arguments": {"target": "cube"}},
+                    },
+                    anchor=ReinjectionAnchor.RECOVERY_NODE,
+                    status_dict={
+                        "error": "take failed",
+                        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+                    },
+                    send_to_execution=True,
+                )
+            ],
+            coaching_type="failure:generic_divergence",
+            applies_trajectory_diagnostic=True,
+        )
+    ])
+
+    fixed_reinjected = manager.coaching_pending.get()
+    recovery_reinjected = manager.coaching_pending.get()
+
+    assert fixed_node.get_coaching_dict() == {
+        "type_coaching": None,
+        "coaching_role": None,
+        "diagnosed_as_faulty": True,
+        "diagnostic_types": ["failure:generic_divergence"],
+        "trajectory_diagnostic_applied": True,
+    }
+    assert fixed_reinjected.get_coaching_dict() == {
+        "type_coaching": "failure:generic_divergence",
+        "coaching_role": "fixed_node",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": True,
+    }
+    assert recovery_reinjected.get_coaching_dict() == {
+        "type_coaching": "failure:generic_divergence",
+        "coaching_role": "recovery_node",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": False,
+    }
+
+
+def test_single_export_serializes_coaching_dict_without_legacy_bool(tmp_path: Path) -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    child = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    child.mark_created_by_coaching("format_error:format_fix", "fixed_node")
+    child.mark_trajectory_diagnostic_applied()
+    child.add_node_result(_make_score())
+    root.add_child(child)
+
+    single_export_data_from_graph([root], str(tmp_path))
+
+    exported = json.loads((tmp_path / "0.json").read_text())
+    answer = exported["answers"][0]
+
+    assert "is_coached" not in answer
+    assert answer["coaching"] == {
+        "type_coaching": "format_error:format_fix",
+        "coaching_role": "fixed_node",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": True,
+    }
+
+
+def test_dual_export_serializes_coaching_dict_for_commander_and_memorizer(tmp_path: Path) -> None:
+    root = DualSituationNode(_make_situation("q0"))
+    commander = CommanderNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    commander.mark_created_by_coaching("failure:generic_divergence", "fixed_node")
+    commander.add_node_result(_make_score())
+    root.add_child(commander)
+
+    memorizer = MemorizerNode(
+        parent=commander,
+        output={"add": ["note"], "remove": []},
+    )
+    memorizer.mark_created_by_coaching("system:clean_memory", "fixed_node")
+    memorizer.add_node_result(_make_score())
+    commander.add_child(memorizer)
+
+    commander_dir = tmp_path / "commander"
+    memorizer_dir = tmp_path / "memorizer"
+    commander_dir.mkdir()
+    memorizer_dir.mkdir()
+
+    dual_export_data_from_graph([root], str(commander_dir), str(memorizer_dir))
+
+    commander_answer = json.loads((commander_dir / "c0.json").read_text())["answers"][0]
+    memorizer_answer = json.loads((memorizer_dir / "m0.json").read_text())["answers"][0]
+
+    assert "is_coached" not in commander_answer
+    assert "is_coached" not in memorizer_answer
+    assert commander_answer["coaching"]["type_coaching"] == "failure:generic_divergence"
+    assert memorizer_answer["coaching"]["type_coaching"] == "system:clean_memory"
+
+
+def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
+    def _run_builder(answer_coaching):
+        builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
+        builder.nb_of_augment = 1
+        builder.c_datas = Queue()
+        builder._load_file = lambda folder, filename: {
+            "situation": {},
+            "answers": [
+                {
+                    "data": {"action": {"name": "take"}},
+                    "type": 2,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 0, "non-optimal": 0, "total_child": 1}},
+                    "coaching": answer_coaching,
+                }
+            ],
+        }
+        builder._randomize_situation = lambda tools, situation, answer: [answer]
+        builder._send_to_workers = lambda payload: None
+        builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "0.json", 0)
+        return list(builder.c_datas.queue)
+
+    coached = _run_builder({
+        "type_coaching": "format_error:format_fix",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": False,
+    })
+    diagnosed_only = _run_builder({
+        "type_coaching": None,
+        "diagnosed_as_faulty": True,
+        "diagnostic_types": ["failure:generic_divergence"],
+        "trajectory_diagnostic_applied": True,
+    })
+
+    assert coached == [{"action": {"name": "take"}}]
+    assert diagnosed_only == []
+
+
+def test_dual_sft_builder_edge_case_uses_type_coaching_only() -> None:
+    def _run_builder(answer_coaching):
+        builder = SFT_DUAL_Builder.__new__(SFT_DUAL_Builder)
+        builder.nb_of_augment = 1
+        builder.c_datas = Queue()
+        builder._load_file = lambda folder, filename: {
+            "situation": {},
+            "answers": [
+                {
+                    "data": {"action": {"name": "take"}},
+                    "type": 2,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 0, "non-optimal": 0, "total_child": 1}},
+                    "coaching": answer_coaching,
+                }
+            ],
+        }
+        builder._randomize_commander = lambda tools, situation, answer: [answer]
+        builder._send_to_workers = lambda payload: None
+        builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "c0.json", 0)
+        return list(builder.c_datas.queue)
+
+    coached = _run_builder({
+        "type_coaching": "failure:generic_divergence",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": True,
+    })
+    diagnosed_only = _run_builder({
+        "type_coaching": None,
+        "diagnosed_as_faulty": True,
+        "diagnostic_types": ["failure:generic_divergence"],
+        "trajectory_diagnostic_applied": True,
+    })
+
+    assert coached == [{"action": {"name": "take"}}]
+    assert diagnosed_only == []
 
 
 # Small parser unit check for the format coach itself.

@@ -8,7 +8,7 @@ import json
 
 from magma_core.base.data_structures import Situation, Instruction, StatusReturn
 from magma_core.protocol.payload.coaching_payload import CleanMemoryPayload
-from magma_core.workers import LMWorker
+from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.utils.text_utils import transform_memorizer_output_to_json
 
 from magma_gen.data_generator.managers.counter import CounterManager
@@ -31,7 +31,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
 
     _pending_memory_update : Dict[int,PendingMemoryUpdate]
 
-    def __init__(self, counter_manager: CounterManager, ollama_worker: LMWorker, max_history_length : int) -> None:
+    def __init__(self, counter_manager: CounterManager, ollama_worker: LMWorker | LMWorkerPool, max_history_length : int) -> None:
         super().__init__(counter_manager, ollama_worker, max_history_length=max_history_length)
         self._pending_memory_update = {}
     
@@ -252,7 +252,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
         )
         
         pend_update.parent.add_child(memorizer_node)
-        memorizer_node.mark_as_coached()
+        memorizer_node.mark_created_by_coaching("system:clean_memory")
         _situation = pend_update.future_situation.mix_with(
             new_memory=maj_mem,
             new_history=pend_update.history

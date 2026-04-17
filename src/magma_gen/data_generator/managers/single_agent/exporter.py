@@ -50,7 +50,7 @@ def export_data_from_graph(root_nodes : List[CompleteSituationNode], output_fold
                     "type" : child.stage_end,
                     "file" : f,
                     "score" : score.to_dict(),
-                    "is_coached" : child.coached_node
+                    "coaching" : child.get_coaching_dict(),
                 })
             data = {
                 "answers" : answers,
