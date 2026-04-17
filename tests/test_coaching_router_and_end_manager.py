@@ -459,6 +459,75 @@ def test_router_classifies_single_step_planner_failure_as_explicit_recover() -> 
     assert requests[0].target_node is nodes[0]
 
 
+def test_router_keeps_text_only_rewrite_for_pure_text_only_failure() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[
+            _make_summary(
+                ToolErrorFlag.BAD_CALL,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            )
+        ],
+    )
+    router = CoachingRouter()
+    router.set_descriptions(
+        {
+            "stages_description": [
+                {
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": True,
+                    "allow_tools_before_answer": False,
+                    "composite": [],
+                    "instruction": "constraint",
+                    "goal_description": "goal",
+                }
+            ]
+        }
+    )
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.TEXT_ONLY_REWRITE
+
+
+def test_router_uses_bad_call_fix_for_tool_assisted_text_only_failure() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}],
+        summaries=[
+            _make_summary(
+                ToolErrorFlag.BAD_CALL,
+                result=False,
+                stage_success=StageSuccess.FAILED,
+            )
+        ],
+    )
+    router = CoachingRouter()
+    router.set_descriptions(
+        {
+            "stages_description": [
+                {
+                    "empty_instruction": False,
+                    "linked_to_prev": False,
+                    "text_only": True,
+                    "allow_tools_before_answer": True,
+                    "composite": [],
+                    "instruction": "constraint",
+                    "goal_description": "goal",
+                }
+            ]
+        }
+    )
+
+    requests = router.build_requests(nodes[-1], CoachingTerminalEvent.FAILURE, status_dict={"error": "boom"})
+
+    assert len(requests) == 1
+    assert requests[0].focus == RepairFocus.BAD_CALL_FIX
+    assert requests[0].target_node is nodes[0]
+
+
 @pytest.mark.parametrize(
     ("terminal_event", "final_summary"),
     [

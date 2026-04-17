@@ -78,7 +78,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
         # Verify If there is no waiting env in priority.
 
-        news_env_info = self._update_waiting_list(tools_call)
+        news_env_info = self._update_waiting_list(tools_call) # It puts empty tool call into the self.empty_tool_call
         if news_env_info:
             
             # update env state for new tools (reset)
@@ -237,8 +237,38 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
             #TEXT-ONLY --> CATASTROPHIC ERROR
             if self.task_ref.is_stage_text_only(stage_id):
-                for i, env_id in enumerate(env_ids):
+                for env_id in env_ids:
                     env_infos : ToolInfos = env_snapshot[env_id]
+                    if self.task_ref.stages[stage_id].allow_tools_before_answer:
+                        results, mess, att_modif = env_infos.build_return()
+                        tool_status = ToolStatus(
+                            result=results,
+                            error_flags=env_infos.get_error_flags(),
+                            error_descriptions=env_infos.get_error_descriptions(),
+                            mess=mess,
+                            stage_id=stage_id,
+                            stage_state=self.task_ref.get_stage_state(
+                                stage_id,
+                                env_infos.current_agent_step,
+                                error_state=env_infos.error_state,
+                            ),
+                            reward=0,
+                            attributes_modif=att_modif,
+                        ) # A tool can fail without beeing a catastrophic failure.
+                        if env_infos.has_terminal_tool_failure():
+                            tool_status.stage_success = StageSuccess.FAILED
+                        env_to_remove.append(env_id)
+                        soft_reset.append(tool_status.all_error_flags_are(ToolErrorFlag.PLANNER_ERROR))
+                        out[env_infos.node_id] = tool_status
+                        self._log_executor_end(
+                            env_infos.node_id,
+                            env_id,
+                            env_infos.current_agent_step,
+                            tool_status,
+                            origin="text_only_tool_feedback",
+                        )
+                        continue
+
                     tool_status = ToolStatus(
                         result = [False]*len(env_infos.tool_robots),
                         error_flags=[ToolErrorFlag.NONE]*len(env_infos.tool_robots),

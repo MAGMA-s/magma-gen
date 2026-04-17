@@ -354,7 +354,11 @@ class CoachingRouter:
         terminal_step = steps[-1]
         stage_description = self._get_stage_description(context.stage_id)
 
-        if terminal_event == CoachingTerminalEvent.FAILURE and stage_description.get("text_only", False):
+        if (
+            terminal_event == CoachingTerminalEvent.FAILURE
+            and stage_description.get("text_only", False)
+            and not stage_description.get("allow_tools_before_answer", False)
+        ):
             return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
         
         planner_focus, planner_target = self._get_planner_error_focus(steps, terminal_event)
