@@ -15,6 +15,7 @@ and graph reinjection topology are covered in
 """
 
 import importlib.util
+import logging
 import sys
 import types
 from pathlib import Path
@@ -111,6 +112,11 @@ def _build_agent_chain(actions, summaries):
             node.add_child(previous_situation)
 
     return root, nodes
+
+
+def _shift_node_ids(nodes: list[AgentNode], offset: int) -> None:
+    for node in nodes:
+        node.id += offset
 
 
 class _FakeCoachingManager:
@@ -894,6 +900,138 @@ def test_complete_request_prunes_waiting_request_targeting_same_fixed_node() -> 
     assert answers[0].traj_solved == 2
 
 
+def test_complete_request_prunes_same_coaching_type_when_target_parent_matches() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    active_request = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 2, 3],
+    )
+
+    _, other_nodes = _build_agent_chain(
+        actions=[{"name": "scan"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED)],
+    )
+    _shift_node_ids(other_nodes, 100)
+    waiting_same_parent = _make_request(
+        terminal_node=other_nodes[-1],
+        target_node=other_nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 2, 101],
+    )
+    waiting_other_parent = _make_request(
+        terminal_node=other_nodes[-1],
+        target_node=other_nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 102],
+    )
+    coach.shared_state.add_novel_trajectory(waiting_same_parent)
+    coach.shared_state.add_novel_trajectory(waiting_other_parent)
+
+    outcome = coach._complete_request(
+        active_request,
+        fixed_node=nodes[-1],
+        main=None,
+    )
+
+    remaining = coach.shared_state.get_waiting_ids_view()
+    answers = coach.shared_state.get_waiting_answer()
+
+    assert outcome.waiting_before == 2
+    assert outcome.pruned_waiting == 1
+    assert outcome.traj_solved == 2
+    assert remaining == [waiting_other_parent]
+    assert len(answers) == 1
+    assert answers[0].traj_solved == 2
+
+
+def test_complete_request_logs_prune_decisions_with_traj_ids() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    active_request = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.RECOVER_PLANNER_ERROR,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3],
+    )
+    waiting_removed = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.GENERIC_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3],
+    )
+    waiting_kept = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 3],
+    )
+    coach.shared_state.add_novel_trajectory(waiting_removed)
+    coach.shared_state.add_novel_trajectory(waiting_kept)
+
+    captured_messages: list[str] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured_messages.append(record.getMessage())
+
+    logger = logging.getLogger("COACHING.STATE")
+    handler = _ListHandler(level=logging.INFO)
+    previous_level = logger.level
+    try:
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        coach._complete_request(
+            active_request,
+            fixed_node=nodes[1],
+            main=None,
+        )
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    decision_messages = [
+        message
+        for message in captured_messages
+        if message.startswith("Prune candidate")
+    ]
+
+    assert len(decision_messages) == 2
+    assert any(
+        "candidate_traj_id=[1, 2, 3]" in message
+        and "keep=False" in message
+        and "reason=trajectory_diagnostic_contains_fixed_node" in message
+        for message in decision_messages
+    )
+    assert any(
+        "candidate_traj_id=[1, 3]" in message
+        and "keep=True" in message
+        for message in decision_messages
+    )
+
+
 def test_shared_state_dispatches_fifo_requests_up_to_capacity() -> None:
     _, nodes = _build_agent_chain(
         actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
@@ -948,6 +1086,147 @@ def test_shared_state_dispatches_fifo_requests_up_to_capacity() -> None:
         first_terminal.request_id,
         second_same_terminal.request_id,
     }
+
+
+def test_shared_state_skips_waiting_diagnostic_request_that_overlaps_running_one() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}, {"name": "scan"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    running_diagnostic = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.GENERIC_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3, 4],
+    )
+    blocked_diagnostic = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[1],
+        focus=RepairFocus.INJECTION_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2, 3, 4],
+    )
+
+    _, other_nodes = _build_agent_chain(
+        actions=[{"name": "move"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    _shift_node_ids(other_nodes, 100)
+    dispatchable_other = _make_request(
+        terminal_node=other_nodes[-1],
+        target_node=other_nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[101, 102],
+    )
+
+    coach.shared_state.add_novel_trajectory(running_diagnostic)
+    coach.shared_state.add_novel_trajectory(blocked_diagnostic)
+    coach.shared_state.add_novel_trajectory(dispatchable_other)
+
+    first_running = coach.shared_state.take_next_request(2)
+    second_running = coach.shared_state.take_next_request(2)
+
+    assert first_running is running_diagnostic
+    assert second_running is dispatchable_other
+    assert coach.shared_state.get_waiting_ids_view() == [blocked_diagnostic]
+    assert set(coach.shared_state.get_running_requests_view().keys()) == {
+        running_diagnostic.request_id,
+        dispatchable_other.request_id,
+    }
+
+
+def test_shared_state_blocks_same_coaching_type_on_same_target_until_running_finishes() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}, {"name": "drop"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    running_request = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 2, 3],
+    )
+    blocked_same_target = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.MISSING_ACTION_FIX,
+        terminal_event=CoachingTerminalEvent.NO_ACTION,
+        traj_id=[1, 2, 3],
+    )
+
+    coach.shared_state.add_novel_trajectory(running_request)
+    coach.shared_state.add_novel_trajectory(blocked_same_target)
+
+    first_running = coach.shared_state.take_next_request(2)
+    blocked_while_running = coach.shared_state.take_next_request(2)
+
+    assert first_running is running_request
+    assert blocked_while_running is None
+    assert coach.shared_state.get_waiting_ids_view() == [blocked_same_target]
+
+    coach.shared_state.discard_request(running_request)
+
+    released_after_finish = coach.shared_state.take_next_request(2)
+
+    assert released_after_finish is blocked_same_target
+
+
+def test_shared_state_blocks_same_coaching_type_when_target_parent_matches() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(None))  # type: ignore[arg-type]
+    running_request = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[1],
+        focus=RepairFocus.BAD_CALL_FIX,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2],
+    )
+
+    _, other_nodes = _build_agent_chain(
+        actions=[{"name": "scan"}],
+        summaries=[_make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED)],
+    )
+    _shift_node_ids(other_nodes, 100)
+    blocked_same_parent = _make_request(
+        terminal_node=other_nodes[-1],
+        target_node=other_nodes[-1],
+        focus=RepairFocus.BAD_CALL_FIX,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 101],
+    )
+
+    coach.shared_state.add_novel_trajectory(running_request)
+    coach.shared_state.add_novel_trajectory(blocked_same_parent)
+
+    first_running = coach.shared_state.take_next_request(2)
+    blocked_while_running = coach.shared_state.take_next_request(2)
+
+    assert first_running is running_request
+    assert blocked_while_running is None
+    assert coach.shared_state.get_waiting_ids_view() == [blocked_same_parent]
 
 
 def test_complete_request_keeps_other_running_requests_alive() -> None:

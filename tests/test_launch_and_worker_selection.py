@@ -1,6 +1,7 @@
 import importlib
 import sys
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,8 +23,9 @@ def _make_backend(name: str) -> BackendConfig:
 class _FakeLMWorker:
     instances = []
 
-    def __init__(self, backend_config: BackendConfig) -> None:
+    def __init__(self, backend_config: BackendConfig, backend_name: str | None = None) -> None:
         self.backend_config = backend_config
+        self.backend_name = backend_name
         self.__class__.instances.append(self)
 
     def run_payload(self, payload, fut):
@@ -133,3 +135,19 @@ def test_shared_coaching_state_can_submit_through_worker_pool(monkeypatch) -> No
         time.sleep(0.01)
 
     assert callback_results == [(7, "coaching-result")]
+
+
+def test_shared_coaching_state_releases_waiting_request_when_capacity_is_available() -> None:
+    state = SharedCoachingState(None)  # type: ignore[arg-type]
+    request = SimpleNamespace(
+        request_id=7,
+        coaching_type="failure:generic_divergence",
+        target_node=SimpleNamespace(get_id=lambda: 7),
+        traj_id=[7],
+    )
+    state.waiting_trajectory.append(request)  # type: ignore[arg-type]
+
+    selected = state.get_waiting_request(max_parallel_requests=1)
+
+    assert selected is request
+    assert state.running_requests == {7: request}

@@ -11,6 +11,7 @@ Coverage map for this file:
 
 from types import SimpleNamespace
 import threading
+from concurrent.futures import Future
 
 import pytest
 
@@ -27,7 +28,13 @@ class _FakeScalar:
 
 
 class _FakeToolInfos:
-    def __init__(self, flag: ToolErrorFlag, *, must_fail_stage: bool = False) -> None:
+    def __init__(
+        self,
+        flag: ToolErrorFlag,
+        *,
+        must_fail_stage: bool = False,
+        full_error: bool = False,
+    ) -> None:
         self.node_id = 99
         self.current_task_stage = 0
         self.current_agent_step = 1
@@ -36,6 +43,7 @@ class _FakeToolInfos:
         self.tool_robots = [object()]
         self._flag = flag
         self._must_fail_stage = must_fail_stage
+        self._full_error = full_error
 
     def compute_tool_results(self, obs):
         return False
@@ -44,7 +52,7 @@ class _FakeToolInfos:
         return True
 
     def is_full_error(self) -> bool:
-        return False
+        return self._full_error
 
     def has_terminal_tool_failure(self) -> bool:
         return self._must_fail_stage
@@ -183,6 +191,20 @@ def test_verif_ended_tool_text_only_stage_still_auto_fails() -> None:
     assert out[99].reward == 0
 
 
+def test_verif_ended_tool_full_error_with_terminal_failure_marks_failed() -> None:
+    executor = _build_executor(
+        {0: _FakeToolInfos(ToolErrorFlag.BAD_CALL, must_fail_stage=True, full_error=True)},
+        text_only=True,
+    )
+    executor.task_ref.get_stage_state = lambda *args, **kwargs: StageState.EXCEEDED
+
+    out = executor.verif_ended_tool(obs={})
+
+    assert out[99].stage_success == StageSuccess.FAILED
+    assert out[99].stage_state == StageState.EXCEEDED
+    assert out[99].error_flags == [ToolErrorFlag.BAD_CALL]
+
+
 def test_verif_ended_tool_tool_assisted_text_stage_returns_ongoing_feedback() -> None:
     executor = _build_executor(
         {0: _FakeToolInfos(ToolErrorFlag.BAD_CALL)},
@@ -232,3 +254,25 @@ def test_check_empty_tool_tool_assisted_text_stage_still_uses_judge() -> None:
     assert out == {}
     assert len(submissions) == 1
     assert 12 in executor.tool_in_verif
+
+
+def test_judge_done_marks_rejected_text_only_answer_as_failed() -> None:
+    executor = _build_executor({}, text_only=True)
+    executor.task_ref.get_stage_state = lambda *args, **kwargs: StageState.EXCEEDED_OPTIMAL
+    executor.tool_in_verif = {
+        12: (
+            SimpleNamespace(
+                current_task_stage=0,
+                current_agent_step=1,
+            ),
+            0,
+        )
+    }
+
+    future = Future()
+    future.set_result((12, '{"explanation": "wrong", "verdict": false}'))
+
+    executor._judge_done(future)
+
+    assert executor.tmp_verified_tool[12].stage_success == StageSuccess.FAILED
+    assert executor.tmp_verified_tool[12].stage_state == StageState.EXCEEDED_OPTIMAL
