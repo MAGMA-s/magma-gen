@@ -208,6 +208,8 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         mess=mess,
                         attributes_modif=att_modif,
                     )
+                    if env_infos.has_terminal_tool_failure():
+                        ts.stage_success = StageSuccess.FAILED
                     ts.stage_state = self.task_ref.get_stage_state(
                         env_infos.current_task_stage,
                         env_infos.current_agent_step,
@@ -481,6 +483,8 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         try:
             result_dict = json.loads(str_dict)
             
+            verdict = bool(result_dict["verdict"])
+
             ts = ToolStatus(
                 result=[True],
                 error_flags=[ToolErrorFlag.NONE],
@@ -490,11 +494,14 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     tool_infos.current_task_stage,
                     tool_infos.current_agent_step,
                 ),
-                stage_success = StageSuccess.FINISH if result_dict["verdict"] else StageSuccess.ONGOING,
+                # A text-only judgement is terminal for the current answer:
+                # either the reply satisfies the rule, or the stage failed.
+                # Because we enter here only if there is no action that follow
+                stage_success = StageSuccess.FINISH if verdict else StageSuccess.FAILED,
                 next_situation=init_situation,
-                reward=1 if result_dict["verdict"] else 0
+                reward=1 if verdict else 0
             )
-            if result_dict["verdict"]:
+            if verdict:
                 info_dict = self.env_execution_manager.get_saved_node_dict(node_id)
                 batched_env_state = add_batch_dim(info_dict['env_state'])
                 new_env_state = self._pass_to_the_next_stage(tool_infos.current_task_stage, env_ids=[0], env_state=batched_env_state)

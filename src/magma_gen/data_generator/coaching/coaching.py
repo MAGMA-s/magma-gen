@@ -192,10 +192,10 @@ class CoachingManager():
             require_coach_name(request.terminal_event, request.focus)
         for request in requests:
             self.shared_state.add_novel_trajectory(request)
-        waiting_count, running_count, waiting_answer_count = self.shared_state.get_pending_summary()
+        waiting_count, running_count, _ = self.shared_state.get_pending_summary()
         for idx, request in enumerate(requests, start=1):
             self.logger.info(
-                "Queued coaching %d/%d type=%s request_id=%d node=%d target=%d stage=%d waiting=%d running=%d/%d buffered_results=%d",
+                "Queued coaching %d/%d type=%s request_id=%d node=%d target=%d stage=%d waiting=%d running=%d/%d",
                 idx,
                 len(requests),
                 request.coaching_type,
@@ -206,7 +206,6 @@ class CoachingManager():
                 waiting_count,
                 running_count,
                 self.max_parallel_requests,
-                waiting_answer_count,
             )
         self._ensure_dispatcher_thread_started()
 

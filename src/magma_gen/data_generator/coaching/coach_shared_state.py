@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Union
 import threading
+import logging
 
 from magma_core.protocol.payload import BasePayload
 from magma_core.workers import LMWorker, LMWorkerPool
@@ -27,6 +28,7 @@ class SharedCoachingState:
 
     shared_thread_lock: threading.Lock
     dispatch_condition: threading.Condition
+    logger: logging.Logger
 
     worker : LMWorker | LMWorkerPool
 
@@ -36,30 +38,86 @@ class SharedCoachingState:
         self.running_requests = {}
         self.shared_thread_lock = threading.Lock()
         self.dispatch_condition = threading.Condition(self.shared_thread_lock)
+        self.logger = logging.getLogger("COACHING.STATE")
         self.worker = worker
 
-    def _should_remove(
+    def _get_target_parent_id(
         self,
         request: CoachingRequest,
-        fixed_node_id: int,
-    ) -> bool:
-        if fixed_node_id == request.target_node.get_id():
-            return True
-        return (
-            fixed_node_id in request.traj_id
-            and is_trajectory_diagnostic_focus(request.terminal_event, request.focus)
-        )
+    ) -> Optional[int]:
+        target_id = request.target_node.get_id()
+        try:
+            target_index = request.traj_id.index(target_id)
+        except ValueError:
+            return None
+
+        if target_index <= 0:
+            return None
+        return request.traj_id[target_index - 1]
 
     def get_waiting_request(
         self,
         max_parallel_requests: int,
     ) -> Optional[CoachingRequest]:
         if (len(self.running_requests) >= max_parallel_requests
-                or len(self.waiting_trajectory) > 0):
+                or len(self.waiting_trajectory) == 0):
             return None
-        request = self.waiting_trajectory.pop(0)
-        self.running_requests[request.request_id] = request
-        return request
+
+        for idx, request in enumerate(self.waiting_trajectory):
+            blocked_by: Optional[CoachingRequest] = None
+            block_reason: Optional[str] = None
+            request_parent_id = self._get_target_parent_id(request)
+            for running_request in self.running_requests.values():
+                if request.coaching_type == running_request.coaching_type:
+                    if request.target_node.get_id() == running_request.target_node.get_id():
+                        block_reason = "same_coaching_type_same_target"
+                    elif request_parent_id is not None:
+                        running_parent_id = self._get_target_parent_id(running_request)
+                        if running_parent_id is not None and running_parent_id == request_parent_id:
+                            block_reason = "same_coaching_type_same_target_parent"
+
+                if (
+                    block_reason is None
+                    and request.applies_trajectory_diagnostic
+                    and running_request.applies_trajectory_diagnostic
+                ):
+                    shared_overlap = len(set(request.traj_id) & set(running_request.traj_id))
+                    min_traj_length = min(len(request.traj_id), len(running_request.traj_id))
+                    if min_traj_length > 0 and (2 * shared_overlap) >= min_traj_length:
+                        block_reason = "diagnostic_overlap_ge_half"
+
+                if block_reason is not None:
+                    blocked_by = running_request
+                    break
+
+            if blocked_by is not None and block_reason is not None:
+                self.logger.info(
+                    (
+                        "Dispatch blocked candidate_request_id=%d candidate_type=%s "
+                        "blocking_request_id=%d blocking_type=%s reason=%s"
+                    ),
+                    request.request_id,
+                    request.coaching_type,
+                    blocked_by.request_id,
+                    blocked_by.coaching_type,
+                    block_reason,
+                )
+                continue
+
+            request = self.waiting_trajectory.pop(idx)
+            self.running_requests[request.request_id] = request
+            self.logger.info(
+                "Dispatch selected request_id=%d type=%s target=%d traj_id=%s running=%d/%d",
+                request.request_id,
+                request.coaching_type,
+                request.target_node.get_id(),
+                request.traj_id,
+                len(self.running_requests),
+                max_parallel_requests,
+            )
+            return request
+
+        return None
 
     def add_novel_trajectory(self, c : CoachingRequest):
         with self.dispatch_condition:
@@ -114,13 +172,65 @@ class SharedCoachingState:
         fixed_node_id = fixed_node.get_id()
 
         if prune_waiting:
+            self.logger.info(
+                (
+                    "Prune start source_request_id=%d source_type=%s "
+                    "source_fixed_node=%d source_traj_id=%s waiting=%d"
+                ),
+                request.request_id,
+                request.coaching_type,
+                fixed_node_id,
+                request.traj_id,
+                waiting_before,
+            )
             kept_waiting: List[CoachingRequest] = []
+            request_parent_id = self._get_target_parent_id(request)
             for waiting_request in self.waiting_trajectory:
-                if self._should_remove(waiting_request, fixed_node_id):
+                should_remove = False
+                reason = "kept"
+                if fixed_node_id == waiting_request.target_node.get_id():
+                    should_remove = True
+                    reason = "same_target_node"
+                elif request.coaching_type == waiting_request.coaching_type and request_parent_id is not None:
+                    waiting_parent_id = self._get_target_parent_id(waiting_request)
+                    if waiting_parent_id is not None and waiting_parent_id == request_parent_id:
+                        should_remove = True
+                        reason = "same_coaching_type_same_target_parent"
+                elif (
+                    fixed_node_id in waiting_request.traj_id
+                    and is_trajectory_diagnostic_focus(waiting_request.terminal_event, waiting_request.focus)
+                ):
+                    should_remove = True
+                    reason = "trajectory_diagnostic_contains_fixed_node"
+
+                reason_suffix = f" reason={reason}" if should_remove else ""
+                self.logger.info(
+                    (
+                        "Prune candidate source_request_id=%d source_fixed_node=%d "
+                        "candidate_request_id=%d candidate_type=%s candidate_target=%d "
+                        "candidate_traj_id=%s keep=%s%s"
+                    ),
+                    request.request_id,
+                    fixed_node_id,
+                    waiting_request.request_id,
+                    waiting_request.coaching_type,
+                    waiting_request.target_node.get_id(),
+                    waiting_request.traj_id,
+                    not should_remove,
+                    reason_suffix,
+                )
+                if should_remove:
                     pruned_waiting += 1
                     continue
                 kept_waiting.append(waiting_request)
             self.waiting_trajectory = kept_waiting
+            self.logger.info(
+                "Prune summary source_request_id=%d source_fixed_node=%d kept=%d removed=%d",
+                request.request_id,
+                fixed_node_id,
+                waiting_before - pruned_waiting,
+                pruned_waiting,
+            )
 
         self.waiting_answer.append(
             FixedAnswer(
