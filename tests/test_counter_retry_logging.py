@@ -86,3 +86,14 @@ def test_retry_logs_are_aggregated_and_deduplicated(monkeypatch) -> None:
     finally:
         progress_logger.removeHandler(handler)
         progress_logger.setLevel(previous_level)
+
+
+def test_stage0_success_disables_root_relaunch() -> None:
+    manager = CounterManager(nb_branch=2, max_launch=10, dual_mode=False)
+    _set_stage_launched(manager, 0, launched=1)
+    manager.per_stage_nb[1]
+
+    released = manager.extract_news_success_trajectory()
+
+    assert released == []
+    assert manager.FORCED_ROOT_LAUNCH == 0

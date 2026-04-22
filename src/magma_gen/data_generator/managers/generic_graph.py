@@ -83,48 +83,7 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
                     self.logger.info("Received %d released success trajectories from the counter", len(new_trajs))
 
                 for traj in new_trajs:
-
-                    if isinstance(traj, RootTrajectory):
-                        # for n in self.root_nodes:
-                        #     self.counter_manager.count_pending_per_stage(0)
-                        #     self.pending.put(n) #type: ignore
-                        continue
-
-                    if traj.next_situation is None:
-                        raise RuntimeError("A Success traj from the last stage have reached the creation of a new stage")
-                    # print(f"[GRAPH] Found a success traj {traj.terminal_node.id} from {traj.traj_id} for stage {traj.terminal_node.stage_id}")
-                    self.logger.info(
-                        "Re-injecting success trajectory node=%d stage=%d towards next situation type=%s",
-                        traj.terminal_node.id,
-                        traj.terminal_node.stage_id,
-                        traj.next_situation.instruction.__class__.__name__,
-                    )
-                    
-                    if isinstance(traj.next_situation.instruction, TemplateInstruction):
-                        payload = self._build_gen_payload(traj)
-                        self.worker.submit(payload, callback=self._on_gen_done)
-
-                    elif isinstance(traj.next_situation.instruction, UserInstruction):
-                        ins = traj.next_situation.instruction.get_content()
-                        if not ins in self.pending_for_paraphrasing:
-                            i = len(self.pending_for_paraphrasing)
-                            self.pending_for_paraphrasing[ins] = {
-                                "id" : i, #id to found it within the callback
-                                "previous" : [], #storing previous generation (windows to 5-length)
-                                "waiting" : [] #waiting traj for this instruction
-                            }
-                        with self.paraphrasing_lock:
-                            payload = self._build_paraphrasing_payload(traj)
-                            self.worker.submit(payload, callback=self._on_paraphrasing_done)
-                            self.pending_for_paraphrasing[ins]["waiting"].append(traj)
-
-                    else: # If its an empty instruction, we just pass the original status return
-                        self.create_situation_node(
-                            traj.next_situation,
-                            reset_step=True,
-                            parent_node=traj.terminal_node, #type: ignore
-                            override_instruction=traj.override_instruction
-                        )
+                    self._handle_released_trajectory(traj)
 
                 elapsed = time.time() - start_time
                 sleep_time = max(0, period - elapsed)
@@ -134,6 +93,52 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
                 self.thread_exception = e
         
         self.thread_running = False
+
+    def _handle_released_trajectory(self, traj: FinishedTrajectory) -> None:
+        if isinstance(traj, RootTrajectory):
+            for root_node in self.root_nodes:
+                self.counter_manager.count_pending_per_stage(0)
+                self.pending.put(root_node)  # type: ignore[arg-type]
+            self.logger.info(
+                "Re-queued %d root situation(s) after a root trajectory retry",
+                len(self.root_nodes),
+            )
+            return
+
+        if traj.next_situation is None:
+            raise RuntimeError("A Success traj from the last stage have reached the creation of a new stage")
+        self.logger.info(
+            "Re-injecting success trajectory node=%d stage=%d towards next situation type=%s",
+            traj.terminal_node.id,
+            traj.terminal_node.stage_id,
+            traj.next_situation.instruction.__class__.__name__,
+        )
+
+        if isinstance(traj.next_situation.instruction, TemplateInstruction):
+            payload = self._build_gen_payload(traj)
+            self.worker.submit(payload, callback=self._on_gen_done)
+
+        elif isinstance(traj.next_situation.instruction, UserInstruction):
+            ins = traj.next_situation.instruction.get_content()
+            if not ins in self.pending_for_paraphrasing:
+                i = len(self.pending_for_paraphrasing)
+                self.pending_for_paraphrasing[ins] = {
+                    "id" : i, #id to found it within the callback
+                    "previous" : [], #storing previous generation (windows to 5-length)
+                    "waiting" : [] #waiting traj for this instruction
+                }
+            with self.paraphrasing_lock:
+                payload = self._build_paraphrasing_payload(traj)
+                self.worker.submit(payload, callback=self._on_paraphrasing_done)
+                self.pending_for_paraphrasing[ins]["waiting"].append(traj)
+
+        else: # If its an empty instruction, we just pass the original status return
+            self.create_situation_node(
+                traj.next_situation,
+                reset_step=True,
+                parent_node=traj.terminal_node, #type: ignore
+                override_instruction=traj.override_instruction
+            )
 
     def _build_paraphrasing_payload(self, traj : FinishedTrajectory) -> ParaphrasingPayload:
         queries = []

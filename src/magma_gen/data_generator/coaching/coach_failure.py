@@ -193,7 +193,7 @@ class FailureCoaching(BaseCoach):
         request = self.request
         parsed_answer = self._parse_json_answer(
             out,
-            require_action_key=True,
+            require_action_key=request.focus == RepairFocus.MISSING_ACTION_FIX,
             require_non_empty_action=request.focus == RepairFocus.MISSING_ACTION_FIX,
         )
         if parsed_answer is None:

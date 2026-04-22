@@ -336,6 +336,14 @@ class ExtractedPool():
         self.has_reach_max_capacity = counter.has_reach_max_capacity()
         self.has_completed_stage = counter.has_completed_stage()
 
+    def success_total(self) -> int:
+        return (
+            len(self.optimal_suc)
+            + len(self.acceptable_suc)
+            + len(self.optimal_done)
+            + len(self.acceptable_done)
+        )
+
 class CounterManager():
     RETRY_LOG_REMINDER_INTERVAL_S = 60.0
 
@@ -737,10 +745,18 @@ class CounterManager():
         for idx in range(len(snapshot)):
             rest_needed = need_data[idx] - precedent_new
             if rest_needed > 0: # If this stage requires more data than the previous one has given
-                retry_requests.append((idx, rest_needed))
-
                 if idx == 0:
-                    if self.FORCED_ROOT_LAUNCH < 3:
+                    if snapshot[idx].success_total() > 0:
+                        n = 0
+                        self.logger.info(
+                            (
+                                "Skipping root trajectory relaunch because stage 0 already has "
+                                "%d success trajectory(ies)"
+                            ),
+                            snapshot[idx].success_total(),
+                        )
+                    elif self.FORCED_ROOT_LAUNCH < 3:
+                        retry_requests.append((idx, rest_needed))
                         # We are relaunching the root nodes
                         n = 1
                         out.append(RootTrajectory())
@@ -750,8 +766,10 @@ class CounterManager():
                             self.FORCED_ROOT_LAUNCH,
                         )
                     else:
+                        retry_requests.append((idx, rest_needed))
                         n=0
                 else:
+                    retry_requests.append((idx, rest_needed))
                     # We will try to extract more data from previous stage
                     # print(f"stage {idx} needs {need_data[idx]}-{precedent_new}")
                     n, o = recursive_extract_node(idx-1, rest_needed)
