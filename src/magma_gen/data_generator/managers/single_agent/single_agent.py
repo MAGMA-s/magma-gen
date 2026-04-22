@@ -63,6 +63,7 @@ class SingleAgentManager(BaseAgentManager):
         b_att = []
         b_tools = []
         b_query = []
+        b_query_roles = []
         b_history = []
 
         ### COMANDER UPDATE BATCHING
@@ -85,6 +86,9 @@ class SingleAgentManager(BaseAgentManager):
             b_att.extend([situation.attributes.copy() for _ in range(self.nb_branch)])
             b_tools.extend([t.copy() for _ in range(self.nb_branch)])
             b_query.extend([situation.instruction.get_content() for _ in range(self.nb_branch)])
+            b_query_roles.extend(
+                [situation.instruction.get_role() for _ in range(self.nb_branch)]
+            )
             if situation.history is not None:
                 history = situation.history.copy()
             else:
@@ -96,6 +100,7 @@ class SingleAgentManager(BaseAgentManager):
             "attributes" : b_att,
             "function" : b_tools,
             "instruction" : b_query,
+            "instruction_role": b_query_roles,
             "history" : b_history
         })
 

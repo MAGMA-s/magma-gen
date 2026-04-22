@@ -82,7 +82,9 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
         :rtype: bool
         """
         # Build from parent data
-        say = parent_node.get_data()["say"]
+        parent_data = parent_node.get_data()
+        say = parent_data["say"]
+        action = parent_data["action"]
 
         old_situation = parent_node.get_situation()
 
@@ -90,7 +92,13 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
         if old_situation.history is not None:
             h = old_situation.history
 
-        history = self._build_history(old_situation.instruction.get_timestamp(), old_situation.instruction, say, h)
+        history = self._build_history(
+            old_situation.instruction.get_timestamp(),
+            old_situation.instruction,
+            say,
+            action,
+            h,
+        )
         
         if reset_step and override_instruction is None:
             if parent_node.get_id() in self._pending_memory_update:
@@ -105,10 +113,10 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             constraints = []
             node = parent_node
             while node is not None:
-                ins = parent_node.get_situation().instruction
-                if ins.get_role() == "status":
+                ins = node.get_situation().instruction
+                if ins.get_role() == "SYSTEM":
                     content = json.loads(ins.get_content())
-                    content.pop("previous_tool_call")
+                    content.pop("previous_tool_call", None)
                     content = json.dumps(content)
                 else:
                     content = ins.get_content()
@@ -167,6 +175,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             source_situation.instruction.get_timestamp(), 
             source_situation.instruction, 
             parent.get_data()['say'],
+            parent.get_data()['action'],
             source_situation.history if source_situation.history is not None else []
         )
 
@@ -219,7 +228,9 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
                 _situation = s_node.next_situation.mix_with(
                     new_history=self._build_history(
                         0,
-                        s_node.situation.instruction,c_node.get_data()['say'],
+                        s_node.situation.instruction,
+                        c_node.get_data()['say'],
+                        c_node.get_data()['action'],
                         s_node.situation.history if s_node.situation.history else []
                     ),
                     # new_memory= For now we will keep the memory as it is. We will make the modification depending on which child is chosen later.

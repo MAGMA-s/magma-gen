@@ -203,6 +203,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
             old_situation.instruction.get_timestamp(),
             old_situation.instruction,
             anchor_node.get_data()["say"],
+            anchor_node.get_data()["action"],
             old_situation.history if old_situation.history is not None else [],
         )
         mixed_situation = old_situation.mix_with(

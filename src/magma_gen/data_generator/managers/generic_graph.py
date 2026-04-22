@@ -13,7 +13,11 @@ from .counter import CounterManager, RootTrajectory, FinishedTrajectory
 from magma_core.base.data_structures import (
     ToolStatus, Situation, Instruction, TemplateInstruction, UserInstruction
 )
-from magma_core.utils.text_utils import build_model_return_from_executor
+from magma_core.utils.text_utils import (
+    build_model_return_from_executor,
+    format_history_message,
+    format_model_history_message,
+)
 from magma_core.protocol.payload.user_sim_payload import ParaphrasingPayload, GenInstructionPayload
 from magma_core.workers import LMWorker, LMWorkerPool
 
@@ -147,13 +151,13 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         template_answer = traj.next_situation.instruction.get_content() #type: ignore (we already raise before if next_situation is none)
         
         while node is not None:
-            conversation.append({"author":"model", "content":node.get_data()['say']})
+            conversation.append({"author":"MODEL", "content":node.get_data()['say']})
             ins = node.get_situation().instruction
             if isinstance(ins, UserInstruction):
                 queries.append(ins.get_content())
-                author = "user"
+                author = "USER"
             else:
-                author = "status"
+                author = "SYSTEM"
             conversation.append({"author":author, "content":ins.get_content()})
             node = node.get_last_commander_parent()
 
@@ -416,12 +420,26 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         return status_dict
 
 
-    def _build_history(self, current_time : float, old_query : Instruction, old_model_say : str, message_history : List[Dict]):
-        # print(message_history)
-        histo = [
-            msg for msg in message_history + [{"author":old_query.get_role(),"sentence":old_query.get_content(),"timestamp":current_time}]
-            if current_time - msg.get("timestamp",0) <= 90
-        ] + [{"author":"model","sentence":old_model_say,"timestamp":current_time}]
+    def _build_history(
+        self,
+        current_time: float,
+        old_query: Instruction,
+        old_model_say: str,
+        old_model_action,
+        message_history: List[Dict],
+    ):
+        histo = message_history + [
+            format_history_message(
+                old_query.get_role(),
+                old_query.get_content(),
+                current_time,
+            ),
+            format_model_history_message(
+                old_model_say,
+                old_model_action,
+                current_time,
+            ),
+        ]
         return histo[-self.max_history_length*2:]
     
     @abstractmethod

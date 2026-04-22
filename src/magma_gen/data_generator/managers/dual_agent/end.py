@@ -93,6 +93,7 @@ class DualNodeEndManager(BaseNodeEndManager):
                         old_situation.instruction.get_timestamp(),
                         old_situation.instruction, 
                         answer.fixed_node.get_data()['say'],
+                        answer.fixed_node.get_data()['action'],
                         old_situation.history if old_situation.history is not None else []
                     )
 
@@ -226,6 +227,7 @@ class DualNodeEndManager(BaseNodeEndManager):
             old_situation.instruction.get_timestamp(),
             old_situation.instruction, 
             pending.node.get_data()['say'],
+            pending.node.get_data()['action'],
             old_situation.history if old_situation.history is not None else []
         )
 

@@ -26,13 +26,13 @@ class SingleAgentDatasetBuilder(DatasetBuilder):
         histo = []
         if situation["history"] is not None:
             for i in range(0, len(situation["history"]), 2):
-                if situation["history"][i]["author"] != "user" and situation["history"][i]["author"] != "status":
+                if situation["history"][i]["author"] not in {"USER", "SYSTEM"}:
                     raise RuntimeError
-                if situation["history"][i+1]["author"] != "model":
+                if situation["history"][i+1]["author"] != "MODEL":
                     raise RuntimeError  
                 histo.append({
-                    situation["history"][i]["author"]: situation["history"][i]["sentence"],
-                    situation["history"][i+1]["author"]: situation["history"][i+1]["sentence"],
+                    situation["history"][i]["author"]: situation["history"][i].get("content", situation["history"][i].get("sentence", "")),
+                    situation["history"][i+1]["author"]: situation["history"][i+1].get("content", situation["history"][i+1].get("sentence", "")),
                 })
         for _ in range(self.nb_of_augment):
             random.shuffle(tools)

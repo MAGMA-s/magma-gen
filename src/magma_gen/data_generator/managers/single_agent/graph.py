@@ -9,6 +9,10 @@ from magma_core.base.data_structures import (
     ToolStatus, Situation, Instruction,
     StatusReturn
 )
+from magma_core.utils.text_utils import (
+    format_history_message,
+    format_model_history_message,
+)
 
 from ..generic_graph import BaseGraphManager
 
@@ -65,7 +69,9 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
         :rtype: bool
         """
         # Build from parent data
-        say = parent_node.get_data()["say"]
+        parent_data = parent_node.get_data()
+        say = parent_data["say"]
+        action = parent_data["action"]
 
         old_situation = parent_node.get_situation()
 
@@ -73,7 +79,13 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
         if old_situation.history is not None:
             h = old_situation.history
 
-        history = self._build_history(old_situation.instruction.get_timestamp(), old_situation.instruction, say, h)
+        history = self._build_history(
+            old_situation.instruction.get_timestamp(),
+            old_situation.instruction,
+            say,
+            action,
+            h,
+        )
         
 
         _situation = situation.mix_with(
@@ -108,6 +120,7 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
             source_situation.instruction.get_timestamp(), 
             source_situation.instruction, 
             parent.get_data()['say'],
+            parent.get_data()['action'],
             source_situation.history if source_situation.history is not None else []
         )
 
@@ -145,7 +158,11 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
 
             if s_node.next_situation:
                 _situation = s_node.next_situation.mix_with(
-                    new_history=self._build_history(0,s_node.situation.instruction,c_node.get_data()['say'],
+                    new_history=self._build_history(
+                        0,
+                        s_node.situation.instruction,
+                        c_node.get_data()['say'],
+                        c_node.get_data()['action'],
                         s_node.situation.history if s_node.situation.history else []),
                     new_memory=[]
                 )
@@ -162,12 +179,26 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
     
     # INNER FUNCTIONS
 
-    def _build_history(self, current_time : float, old_query : Instruction, old_model_say : str, message_history : List[Dict]):
-        # print(message_history)
-        histo = [
-            msg for msg in message_history + [{"author":old_query.get_role(),"sentence":old_query.get_content(),"timestamp":current_time}]
-        ] + [{"author":"model","sentence":old_model_say,"timestamp":current_time}]
-        return histo
+    def _build_history(
+        self,
+        current_time: float,
+        old_query: Instruction,
+        old_model_say: str,
+        old_model_action,
+        message_history: List[Dict],
+    ):
+        return [
+            format_history_message(
+                old_query.get_role(),
+                old_query.get_content(),
+                current_time,
+            ),
+            format_model_history_message(
+                old_model_say,
+                old_model_action,
+                current_time,
+            ),
+        ]
     
     def export(self, commander_folder_path : str, memorizer_folder_path : str) -> NodeResult:
         """
