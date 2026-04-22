@@ -154,7 +154,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
             fixed_node.mark_coaching_handled(coaching_type, False)
             if injection.status_dict is None:
                 raise RuntimeError("A recovery_node injection requires a status_dict")
-            parent_situation = self._build_recovery_situation(
+            parent_situation = self._get_or_build_recovery_situation(
                 anchor_node=fixed_node,
                 status_dict=injection.status_dict,
                 decrement_step=True,
@@ -189,6 +189,37 @@ class SingleNodeEndManager(BaseNodeEndManager):
             # We do this to ensure that we mark the novel trajectory also as diagnosed (only if the fixed node was diagnosided)
             created.mark_trajectory_diagnostic_applied()
         return created
+
+    def _get_or_build_recovery_situation(
+        self,
+        *,
+        anchor_node: AgentNode,
+        status_dict: dict,
+        decrement_step: bool,
+        attach_as_alternative: bool,
+    ) -> CompleteSituationNode:
+        child_situation = anchor_node.child if hasattr(anchor_node, "child") else None
+        if child_situation is None:
+            self.logger.info(
+                (
+                    "Recovery reinjection for node=%d stage=%d has no existing child situation; "
+                    "building one from the terminal status"
+                ),
+                anchor_node.get_id(),
+                anchor_node.get_stage_id(),
+            )
+            return self._build_recovery_situation(
+                anchor_node=anchor_node,
+                status_dict=status_dict,
+                decrement_step=decrement_step,
+                attach_as_alternative=attach_as_alternative,
+            )
+        if not isinstance(child_situation, CompleteSituationNode):
+            raise RuntimeError(
+                "Recovery reinjection for node=%d stage=%d expected a complete child situation"
+                % (anchor_node.get_id(), anchor_node.get_stage_id())
+            )
+        return child_situation
 
     def _build_recovery_situation(
         self,

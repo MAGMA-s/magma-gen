@@ -22,7 +22,7 @@ from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
 
-from magma_core.base.data_structures import Situation, UserInstruction
+from magma_core.base.data_structures import Situation, StatusReturn, UserInstruction
 from magma_gen.builders.dual.sft_dual_builder import SFT_DUAL_Builder
 from magma_gen.builders.single.sft_single_agent_builder import SFT_SA_Builder
 from magma_gen.data_generator.coaching.coach_format import FormatCoaching
@@ -121,6 +121,29 @@ def _make_situation(query: str) -> Situation:
         flag_answer_to_user=False,
         user_scenario="none",
     )
+
+
+def _attach_recovery_child(
+    parent: AgentNode,
+    *,
+    status_dict: dict,
+    query: str = "status-q1",
+) -> SingleSituationNode:
+    recovery_situation = SingleSituationNode(
+        Situation(
+            memory=[f"memory::{query}"],
+            preserved_memory_indices=[],
+            attributes={"room": "kitchen"},
+            instruction=StatusReturn(status_dict),
+            flag_answer_to_user=False,
+            user_scenario="none",
+            history=[],
+        ),
+        parent=parent,
+        reset_step=False,
+    )
+    parent.add_child(recovery_situation)
+    return recovery_situation
 
 
 def _make_score(*, optimal: int = 1, non_optimal: int = 0, total: int = 1) -> NodeResult:
@@ -459,7 +482,11 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
     assert counter_manager.deleted == [(0, 1)]
 
 
-def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
+def test_single_end_recovery_reinjection_uses_existing_child_situation() -> None:
+    status_dict = {
+        "error": "take fails : planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
     root = SingleSituationNode(_make_situation("q0"))
     fixed_node = AgentNode(
         parent=root,
@@ -470,6 +497,7 @@ def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
         action={"name": "take", "arguments": {"target": "cube"}},
     )
     root.add_child(fixed_node)
+    existing_situation = _attach_recovery_child(fixed_node, status_dict=status_dict)
 
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
@@ -493,10 +521,7 @@ def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
                     "action": {"name": "take", "arguments": {"target": "cube"}},
                 },
                 anchor=ReinjectionAnchor.RECOVERY_NODE,
-                status_dict={
-                    "error": "take fails : planner error",
-                    "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
-                },
+                status_dict=status_dict,
             ),
         )
     ])
@@ -504,15 +529,24 @@ def test_single_end_recovery_reinjection_uses_fixed_node_as_parent() -> None:
     assert not manager.coaching_pending.empty()
     queued_node = manager.coaching_pending.get()
     recovery_situation = queued_node.get_parent()
+    assert recovery_situation is existing_situation
     assert recovery_situation.get_parent() is fixed_node
-    assert recovery_situation in fixed_node.alternatives
-    assert not hasattr(fixed_node, "child") or recovery_situation is not fixed_node.child
+    assert fixed_node.child is existing_situation
+    assert len(fixed_node.alternatives) == 0
     assert queued_node.get_parent() is not root
     assert counter_manager.registered == [(0, True)]
     assert counter_manager.deleted == [(0, 1)]
 
 
-def test_single_end_inform_recovery_is_added_without_queueing() -> None:
+def test_single_end_recovery_reuses_existing_child_without_matching_status_dict() -> None:
+    existing_status_dict = {
+        "error": "take fails : planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
+    injected_status_dict = {
+        "error": "take fails : a different planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
     root = SingleSituationNode(_make_situation("q0"))
     fixed_node = AgentNode(
         parent=root,
@@ -523,6 +557,74 @@ def test_single_end_inform_recovery_is_added_without_queueing() -> None:
         action={"name": "take", "arguments": {"target": "cube"}},
     )
     root.add_child(fixed_node)
+    existing_situation = _attach_recovery_child(
+        fixed_node,
+        status_dict=existing_status_dict,
+        query="existing-status-q1",
+    )
+    original_child = AgentNode(
+        parent=existing_situation,
+        stage_id=0,
+        id=2,
+        think="think-2",
+        say="say-2",
+        action={"name": "place", "arguments": {"target": "box"}},
+    )
+    existing_situation.add_child(original_child)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            coaching_type="failure:recover_planner_error",
+            main=NodeInjection(
+                answer={
+                    "think": "recover-think",
+                    "say": "recover-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.RECOVERY_NODE,
+                status_dict=injected_status_dict,
+            ),
+        )
+    ])
+
+    assert not manager.coaching_pending.empty()
+    queued_node = manager.coaching_pending.get()
+    assert queued_node.get_parent() is existing_situation
+    assert len(existing_situation.childs) == 2
+    assert existing_situation.childs[-1] is queued_node
+    assert len(fixed_node.alternatives) == 0
+    assert counter_manager.registered == [(0, True)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+def test_single_end_inform_recovery_is_added_without_queueing() -> None:
+    status_dict = {
+        "error": "take fails : planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+    recovery_situation = _attach_recovery_child(fixed_node, status_dict=status_dict)
 
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
@@ -546,18 +648,15 @@ def test_single_end_inform_recovery_is_added_without_queueing() -> None:
                     "action": {},
                 },
                 anchor=ReinjectionAnchor.RECOVERY_NODE,
-                status_dict={
-                    "error": "take fails : planner error",
-                    "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
-                },
+                status_dict=status_dict,
                 send_to_execution=False,
             ),
         )
     ])
 
     assert manager.coaching_pending.empty()
-    assert len(fixed_node.alternatives) == 1
-    recovery_situation = fixed_node.alternatives[0]
+    assert fixed_node.child is recovery_situation
+    assert len(fixed_node.alternatives) == 0
     assert recovery_situation.get_parent() is fixed_node
     assert len(recovery_situation.childs) == 1
     assert recovery_situation.childs[0].get_data()["say"] == "inform-say"
@@ -567,6 +666,10 @@ def test_single_end_inform_recovery_is_added_without_queueing() -> None:
 
 
 def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() -> None:
+    status_dict = {
+        "error": "take fails : planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
     root = SingleSituationNode(_make_situation("q0"))
     fixed_node = AgentNode(
         parent=root,
@@ -577,6 +680,7 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
         action={"name": "take", "arguments": {"target": "cube"}},
     )
     root.add_child(fixed_node)
+    recovery_situation = _attach_recovery_child(fixed_node, status_dict=status_dict)
 
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
@@ -609,10 +713,7 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
                         "action": {"name": "take", "arguments": {"target": "cube"}},
                     },
                     anchor=ReinjectionAnchor.RECOVERY_NODE,
-                    status_dict={
-                        "error": "take fails : planner error",
-                        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
-                    },
+                    status_dict=status_dict,
                     send_to_execution=True,
                 )
             ],
@@ -623,15 +724,20 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
     fixed_reinjected = manager.coaching_pending.get()
     recovery_reinjected = manager.coaching_pending.get()
     assert fixed_reinjected.get_parent() is root
-    recovery_situation = recovery_reinjected.get_parent()
+    assert recovery_reinjected.get_parent() is recovery_situation
     assert recovery_situation.get_parent() is fixed_node
-    assert recovery_situation in fixed_node.alternatives
+    assert fixed_node.child is recovery_situation
+    assert len(fixed_node.alternatives) == 0
     assert recovery_reinjected.get_parent() is not fixed_reinjected.get_parent()
     assert counter_manager.registered == [(0, True)]
     assert counter_manager.deleted == [(0, 1)]
 
 
 def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_on_fixed_reinjection() -> None:
+    status_dict = {
+        "error": "take failed",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
     root = SingleSituationNode(_make_situation("q0"))
     fixed_node = AgentNode(
         parent=root,
@@ -642,6 +748,7 @@ def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_
         action={"name": "take", "arguments": {"target": "cube"}},
     )
     root.add_child(fixed_node)
+    _attach_recovery_child(fixed_node, status_dict=status_dict)
 
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
@@ -673,10 +780,7 @@ def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_
                         "action": {"name": "take", "arguments": {"target": "cube"}},
                     },
                     anchor=ReinjectionAnchor.RECOVERY_NODE,
-                    status_dict={
-                        "error": "take failed",
-                        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
-                    },
+                    status_dict=status_dict,
                     send_to_execution=True,
                 )
             ],
@@ -709,6 +813,60 @@ def test_single_end_marks_diagnosed_node_and_preserves_only_trajectory_boundary_
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": False,
     }
+
+
+def test_single_end_recovery_builds_situation_when_child_is_missing() -> None:
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="think-1",
+        say="say-1",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    status_dict = {
+        "error": "take fails : planner error",
+        "previous_tool_call": {"name": "take", "arguments": {"target": "cube"}},
+    }
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            coaching_type="failure:recover_planner_error",
+            main=NodeInjection(
+                answer={
+                    "think": "recover-think",
+                    "say": "recover-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.RECOVERY_NODE,
+                status_dict=status_dict,
+            ),
+        )
+    ])
+
+    assert not manager.coaching_pending.empty()
+    queued_node = manager.coaching_pending.get()
+    recovery_situation = queued_node.get_parent()
+    assert recovery_situation.get_parent() is fixed_node
+    assert recovery_situation in fixed_node.alternatives
+    assert fixed_node.child is not recovery_situation if hasattr(fixed_node, "child") else True
+    assert recovery_situation.get_situation().instruction.get_content() == json.dumps(status_dict)
+    assert counter_manager.registered == [(0, True)]
+    assert counter_manager.deleted == [(0, 1)]
 
 
 def test_single_export_serializes_coaching_dict_without_legacy_bool(tmp_path: Path) -> None:

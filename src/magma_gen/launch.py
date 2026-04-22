@@ -165,6 +165,9 @@ def build_generate_override_from_cli(args) -> dict:
     if args.nb_max_update is not None:
         generate_override["nb_max_update"] = args.nb_max_update
 
+    if args.max_launch_per_stage is not None:
+        generate_override["max_start_per_stage"] = args.max_launch_per_stage
+
     # Boolean flags (store_true)
     # They default to False if not passed.
     # We only override if explicitly activated.

@@ -5,6 +5,8 @@ from magma_core.base.tasks import TaskDefinition, BaseTask
 from magma_core.base.user_request import BaseRequest
 
 class TaskGenerator:
+    def __init__(self, max_total_target_steps: int = 15) -> None:
+        self.max_total_target_steps = max_total_target_steps
 
     # on y ajoutera après un moyen de gérer la difficultée
     def generate(self, definition : TaskDefinition) -> BaseTask:
@@ -12,7 +14,9 @@ class TaskGenerator:
         task.stages = []
         base_state = definition.starting_state.clone()
         state = base_state.clone()
-        for i in range(5): # plus tard on loop sur autre chose
+        total_target_steps = 0
+
+        while total_target_steps < self.max_total_target_steps:
             # print("state : ", state)
             requests : List[BaseRequest] = []
             weights = []
@@ -22,14 +26,23 @@ class TaskGenerator:
                     requests.append(r)
                     weights.append(w)
 
+            if len(requests) == 0:
+                break
+
             req = random.choices(requests, weights=weights, k=1)[0]
             
             # print(f"sampling : {req.__class__.__name__}")
             # print("--------")
             s = req.create_stages(state)
+            sampled_target_steps = sum(stage.target_steps for stage in s)
+
+            if task.stages and total_target_steps + sampled_target_steps > self.max_total_target_steps:
+                break
+
             # print([f"{st.__class__.__name__} -> {st.situation.instruction.get_content()} "for st in s])
             # print("----------")
             task.stages.extend(s)
+            total_target_steps += sampled_target_steps
             state = req.apply_request(state)
 
             if req.force_state_recompute():

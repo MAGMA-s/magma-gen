@@ -76,6 +76,21 @@ def test_launch_cli_normalizes_comma_separated_backend_instances(monkeypatch, _s
     assert override["active_backends"] == ["backend_a", "backend_b"]
 
 
+def test_launch_cli_overrides_max_launch_per_stage(monkeypatch, _stub_magma_scenarios) -> None:
+    launch_module = importlib.import_module("magma_gen.launch")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["launch.py", "out", "--preset", "scenario.task", "--max_launch_per_stage", "3"],
+    )
+
+    args = launch_module.parse_args()
+    override = launch_module.build_generate_override_from_cli(args)
+
+    assert args.max_launch_per_stage == 3
+    assert override["generate"]["max_start_per_stage"] == 3
+
+
 def test_build_submit_worker_uses_pool_for_one_backend(monkeypatch, _stub_magma_scenarios) -> None:
     base_gen_runner_module = importlib.import_module("magma_gen.runners.base_gen_runner")
 

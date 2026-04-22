@@ -187,7 +187,7 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
         old_model_action,
         message_history: List[Dict],
     ):
-        return [
+        return message_history + [
             format_history_message(
                 old_query.get_role(),
                 old_query.get_content(),

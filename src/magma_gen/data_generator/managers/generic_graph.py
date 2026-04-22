@@ -99,7 +99,9 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         self.thread_running = False
 
     def _handle_released_trajectory(self, traj: FinishedTrajectory) -> None:
-        if isinstance(traj, RootTrajectory):
+        if isinstance(traj, RootTrajectory) or (
+            traj.next_situation is None and getattr(traj, "terminal_node", None) is None
+        ):
             for root_node in self.root_nodes:
                 self.counter_manager.count_pending_per_stage(0)
                 self.pending.put(root_node)  # type: ignore[arg-type]
