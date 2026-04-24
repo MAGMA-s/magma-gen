@@ -250,7 +250,11 @@ class SingleNodeEndManager(BaseNodeEndManager):
             situation_node.step_level -= 1
 
         has_primary_child = anchor_node.child is not None if hasattr(anchor_node, "child") else False
-        if attach_as_alternative or has_primary_child:
+        # A recovery path should only become an alternative when the anchor
+        # already exposes a primary continuation. Otherwise we materialize it as
+        # the primary child to avoid serializing `leaf+N.json` for a single
+        # recovery continuation.
+        if has_primary_child:
             anchor_node.add_alternative_child(situation_node)
         else:
             anchor_node.add_child(situation_node)
