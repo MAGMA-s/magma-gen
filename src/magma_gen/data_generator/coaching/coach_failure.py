@@ -114,7 +114,7 @@ class FailureCoaching(BaseCoach):
                 stage_description=stage_description,
                 original_instruction=request.steps[0].query,
                 original_memory=text_only_memory,
-                trajectory=self._build_action_trajectory(request),
+                trajectory=self._build_action_trajectory(request, include_say = True),
                 tools=context.tools,
                 id=0,
             )

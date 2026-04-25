@@ -158,6 +158,7 @@ class BaseCoach(ABC):
     def _build_action_trajectory(
         self,
         request: CoachingRequest,
+        include_say : bool = False
     ) -> List[tuple[str, str, bool]]:
         """
         Serialize a trajectory in the format expected by the trajectory-level
@@ -169,7 +170,11 @@ class BaseCoach(ABC):
             answer = step.answer if isinstance(step.answer, dict) else {}
             r, v = self._get_query_for_interaction(step.query)
             trajectory.append((r, v, step.diagnosable))
-            trajectory.append(("ACTION", str(answer.get("action", {})), step.diagnosable))
+            ac = answer.get("action", {})
+            if include_say and ac == {}:
+                trajectory.append(("SAY", answer.get("say",""), step.diagnosable))
+            else:
+                trajectory.append(("ACTION", str(ac), step.diagnosable))
             if step.diagnosable and step.memory_update is not None:
                 trajectory.append(("MEMORY UPDATE", str(step.memory_update), step.diagnosable))
         return trajectory

@@ -129,6 +129,38 @@ def _base_tools():
     ]
 
 
+def _cube_count_descriptions() -> Dict:
+    return {
+        "task_description": "Answer the user's question using the allowed tool when needed.",
+        "stages_description": [
+            {
+                "goal_description": "The model must use get_number_of_cube before answering how many cubes are visible.",
+                "instruction": "How many cube did you see?",
+                "empty_instruction": False,
+                "text_only": True,
+                "allow_tools_before_answer": True,
+                "allowed_tools": ["get_number_of_cube"],
+                "composite": [],
+            }
+        ],
+    }
+
+
+def _cube_count_tools():
+    return [
+        {
+            "name": "get_number_of_cube",
+            "description": "Return the number of visible cubes.",
+            "parameters": {},
+        },
+        {
+            "name": "take_cube",
+            "description": "Take one visible cube.",
+            "parameters": {},
+        },
+    ]
+
+
 def _append_step(
     parent_situation: CompleteSituationNode,
     *,
@@ -1080,6 +1112,81 @@ def injection_error_exceed() -> CoachingDebugCase:
     )
 
 
+def failure_text_only_cube_count_direct_answer() -> CoachingDebugCase:
+    # Text-only stage with an allowed tool:
+    # answer directly -> verifier rejects the answer because the tool was not used.
+    root = CompleteSituationNode(_make_situation("How many cube did you see?"))
+
+    answer_node, _ = _append_step(
+        root,
+        node_id=1,
+        think="I can answer directly.",
+        say="3",
+        action={},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_cube_count_descriptions(),
+        tools=_cube_count_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The model answered without using the allowed get_number_of_cube tool.",
+        },
+    )
+
+
+def failure_text_only_cube_count_take_then_answer() -> CoachingDebugCase:
+    # Text-only stage with an allowed tool:
+    # wrong tool -> final answer. The trajectory should fail and be diagnosed
+    # as an answer divergence rather than normal action-stage failure.
+    root = CompleteSituationNode(_make_situation("How many cube did you see?"))
+
+    _, after_take = _append_step(
+        root,
+        node_id=1,
+        think="I should take a cube first.",
+        say="I am taking a cube.",
+        action={"name": "take_cube", "arguments": {}},
+        summary=_make_summary(ToolErrorFlag.NONE, result=True),
+        next_query={
+            "infos": "A cube was taken, but the user asked how many cubes are visible.",
+            "previous_tool_call": {"name": "take_cube", "arguments": {}},
+        },
+    )
+    if after_take is None:
+        raise RuntimeError("after_take should exist in failure_text_only_cube_count_take_then_answer")
+
+    answer_node, _ = _append_step(
+        after_take,
+        node_id=2,
+        think="I will now answer the user.",
+        say="3",
+        action={},
+        summary=_make_summary(
+            ToolErrorFlag.NONE,
+            result=True,
+            stage_success=StageSuccess.FAILED,
+        ),
+    )
+
+    return CoachingDebugCase(
+        descriptions=_cube_count_descriptions(),
+        tools=_cube_count_tools(),
+        terminal_node=answer_node,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        status_dict={
+            "error": "The model called take_cube instead of get_number_of_cube before answering.",
+            "previous_tool_call": {"name": "take_cube", "arguments": {}},
+        },
+    )
+
+
 CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "format_single_bad_action": format_single_bad_action,
     "failure_single_bad_call": failure_single_bad_call,
@@ -1097,7 +1204,9 @@ CASE_BUILDERS: Dict[str, Callable[[], CoachingDebugCase]] = {
     "double_planner_error_then_inform": double_planner_error_then_inform,
     "injection_error_failure" : injection_error_failure,
     "injection_error_bad_call" : injection_error_bad_call,
-    "injection_error_exceed": injection_error_exceed
+    "injection_error_exceed": injection_error_exceed,
+    "failure_text_only_cube_count_direct_answer": failure_text_only_cube_count_direct_answer,
+    "failure_text_only_cube_count_take_then_answer": failure_text_only_cube_count_take_then_answer,
 }
 
 
