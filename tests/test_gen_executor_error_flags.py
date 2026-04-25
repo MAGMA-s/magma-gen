@@ -11,6 +11,7 @@ Coverage map for this file:
 
 from types import SimpleNamespace
 import threading
+import logging
 from concurrent.futures import Future
 
 import pytest
@@ -143,6 +144,7 @@ def _build_executor(
     executor.worker = SimpleNamespace(submit=lambda payload, callback: None)
     executor.tool_in_verif = {}
     executor._log_executor_end = lambda *args, **kwargs: None
+    executor.logger = logging.getLogger("TEST.EXECUTOR")
     return executor
 
 
@@ -276,3 +278,104 @@ def test_judge_done_marks_rejected_text_only_answer_as_failed() -> None:
 
     assert executor.tmp_verified_tool[12].stage_success == StageSuccess.FAILED
     assert executor.tmp_verified_tool[12].stage_state == StageState.EXCEEDED_OPTIMAL
+
+
+def test_judge_done_treats_string_false_verdict_as_failed() -> None:
+    executor = _build_executor({}, text_only=True)
+    executor.tool_in_verif = {
+        12: (
+            SimpleNamespace(
+                current_task_stage=0,
+                current_agent_step=1,
+            ),
+            0,
+        )
+    }
+
+    future = Future()
+    future.set_result((12, '{"explanation": "wrong", "verdict": "false"}'))
+
+    executor._judge_done(future)
+
+    assert executor.tmp_verified_tool[12].stage_success == StageSuccess.FAILED
+    assert executor.tmp_verified_tool[12].reward == 0
+
+
+def test_judge_done_accepts_legacy_good_bad_response() -> None:
+    executor = _build_executor({}, text_only=True)
+    executor.tool_in_verif = {
+        12: (
+            SimpleNamespace(
+                current_task_stage=0,
+                current_agent_step=1,
+            ),
+            0,
+        )
+    }
+
+    future = Future()
+    future.set_result((12, "Bad"))
+
+    executor._judge_done(future)
+
+    assert executor.tmp_verified_tool[12].stage_success == StageSuccess.FAILED
+    assert executor.tmp_verified_tool[12].reward == 0
+
+
+def test_judge_done_finishes_final_text_only_stage_without_advancing() -> None:
+    submissions = []
+    executor = _build_executor({}, text_only=True)
+    executor.worker = SimpleNamespace(submit=lambda payload, callback: submissions.append((payload, callback)))
+    executor.tool_in_verif = {
+        12: (
+            SimpleNamespace(
+                current_task_stage=1,
+                current_agent_step=1,
+            ),
+            0,
+        )
+    }
+
+    future = Future()
+    future.set_result((12, '{"explanation": "correct", "verdict": true}'))
+
+    executor._judge_done(future)
+
+    assert executor.tmp_verified_tool[12].stage_success == StageSuccess.FINISH
+    assert executor.tmp_verified_tool[12].next_situation is None
+    assert executor.tmp_verified_tool[12].reward == 1
+    assert submissions == []
+
+
+def test_judge_done_logs_precise_parse_failure_and_retries() -> None:
+    submissions = []
+    warnings = []
+    executor = _build_executor({}, text_only=True)
+    executor.worker = SimpleNamespace(submit=lambda payload, callback: submissions.append((payload, callback)))
+    executor.logger = SimpleNamespace(
+        warning=lambda msg, *args: warnings.append(msg % args),
+        info=lambda *args, **kwargs: None,
+    )
+    executor.tool_in_verif = {
+        12: (
+            SimpleNamespace(
+                current_task_stage=0,
+                current_agent_step=1,
+                answer=SimpleNamespace(say="final answer"),
+                node_id=12,
+            ),
+            0,
+        )
+    }
+
+    future = Future()
+    future.set_result((12, "I cannot decide"))
+
+    executor._judge_done(future)
+
+    assert len(submissions) == 1
+    assert len(warnings) == 1
+    assert "cause=ValueError: invalid JSON response" in warnings[0]
+    assert "raw_response=I cannot decide" in warnings[0]
+    assert "answer=final answer" in warnings[0]
+    assert "rule=answer must be correct" in warnings[0]

@@ -4,7 +4,7 @@
 from typing import Dict, List, Any, Tuple, cast, Union, Type, Optional
 from collections import OrderedDict, defaultdict
 from magma_core.base.tasks.base_task import BaseTask
-import torch, json
+import torch
 from concurrent.futures import Future
 import threading
 import logging
@@ -20,6 +20,14 @@ from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.utils.global_utils import add_batch_dim, batch_set_value
 
 from .env_execution_manager import EnvExecutionManager
+from .judge_utils import (
+    JUDGE_MAX_RETRIES,
+    build_judge_log_context,
+    log_judge_final_failure,
+    log_judge_retry,
+    log_judge_verdict,
+    parse_judge_response,
+)
 
 class ToolsGenExecutor(ToolsBaseExecutor):
     """
@@ -477,51 +485,25 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         with self.verif_lock:
             tool_infos, nb_retry = self.tool_in_verif.pop(node_id)
         
+        has_next_stage = tool_infos.current_task_stage < self.task_ref.get_nb_total_stage()-1
         init_situation = None
-        if not tool_infos.current_task_stage == self.task_ref.get_nb_total_stage()-1:
+        if has_next_stage:
             init_situation = self.task_ref.get_init_situation(tool_infos.current_task_stage+1)
         try:
-            result_dict = json.loads(str_dict)
-            
-            verdict = bool(result_dict["verdict"])
-
-            ts = ToolStatus(
-                result=[True],
-                error_flags=[ToolErrorFlag.NONE],
-                error_descriptions=[""],
-                stage_id= tool_infos.current_task_stage,
-                stage_state = self.task_ref.get_stage_state(
-                    tool_infos.current_task_stage,
-                    tool_infos.current_agent_step,
-                ),
-                # A text-only judgement is terminal for the current answer:
-                # either the reply satisfies the rule, or the stage failed.
-                # Because we enter here only if there is no action that follow
-                stage_success = StageSuccess.FINISH if verdict else StageSuccess.FAILED,
-                next_situation=init_situation,
-                reward=1 if verdict else 0
-            )
-            if verdict:
-                info_dict = self.env_execution_manager.get_saved_node_dict(node_id)
-                batched_env_state = add_batch_dim(info_dict['env_state'])
-                new_env_state = self._pass_to_the_next_stage(tool_infos.current_task_stage, env_ids=[0], env_state=batched_env_state)
-                self.env_execution_manager.overridde_saved_infos(node_id, new_env_state, new_stage_id=tool_infos.current_task_stage+1,new_logs=None)
-            
-            with self.verif_lock:
-                self.tmp_verified_tool[node_id] = ts
-            self._log_executor_end(
-                node_id,
-                None,
-                tool_infos.current_agent_step,
-                ts,
-                origin="judge_success",
-            )
-        except:
-            if nb_retry >= 2:
-                self.logger.warning(
-                    "The judgement of node %d returned a non-json after %d retries. Marking it as failed.",
+            judge_result = parse_judge_response(str_dict)
+        except Exception as err:
+            judge_context = build_judge_log_context(self.task_ref, tool_infos, str_dict)
+            attempt = nb_retry + 1
+            max_attempts = JUDGE_MAX_RETRIES + 1
+            if nb_retry >= JUDGE_MAX_RETRIES:
+                log_judge_final_failure(
+                    self.logger,
                     node_id,
-                    nb_retry,
+                    tool_infos,
+                    err,
+                    judge_context,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
                 )
                 ts = ToolStatus(
                     result=[True],
@@ -543,14 +525,20 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         None,
                         tool_infos.current_agent_step,
                         ts,
-                        origin="judge_non_json_final_failure",
+                        origin="judge_rejected_final_failure",
                     )
                     return
 
-            self.logger.warning(
-                "The judgement of node %d returned a non-json. Retrying (%d/2).",
+            log_judge_retry(
+                self.logger,
                 node_id,
-                nb_retry + 1,
+                tool_infos,
+                err,
+                judge_context,
+                attempt=attempt,
+                max_attempts=max_attempts,
+                retry=nb_retry + 1,
+                max_retries=JUDGE_MAX_RETRIES,
             )
             rule = self.task_ref.get_stage_rule(tool_infos.current_task_stage)
             if not rule:
@@ -561,6 +549,41 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             with self.verif_lock:
                 self.tool_in_verif[tool_infos.node_id] = (tool_infos, nb_retry+1)
             self.worker.submit(payload, callback=self._judge_done)
+            return
+
+        verdict = judge_result.verdict
+        ts = ToolStatus(
+            result=[True],
+            error_flags=[ToolErrorFlag.NONE],
+            error_descriptions=[""],
+            stage_id= tool_infos.current_task_stage,
+            stage_state = self.task_ref.get_stage_state(
+                tool_infos.current_task_stage,
+                tool_infos.current_agent_step,
+            ),
+            # A text-only judgement is terminal for the current answer:
+            # either the reply satisfies the rule, or the stage failed.
+            # Because we enter here only if there is no action that follow
+            stage_success = StageSuccess.FINISH if verdict else StageSuccess.FAILED,
+            next_situation=init_situation,
+            reward=1 if verdict else 0
+        )
+        if verdict and has_next_stage:
+            info_dict = self.env_execution_manager.get_saved_node_dict(node_id)
+            batched_env_state = add_batch_dim(info_dict['env_state'])
+            new_env_state = self._pass_to_the_next_stage(tool_infos.current_task_stage, env_ids=[0], env_state=batched_env_state)
+            self.env_execution_manager.overridde_saved_infos(node_id, new_env_state, new_stage_id=tool_infos.current_task_stage+1,new_logs=None)
+        
+        with self.verif_lock:
+            self.tmp_verified_tool[node_id] = ts
+        log_judge_verdict(self.logger, node_id, tool_infos, judge_result)
+        self._log_executor_end(
+            node_id,
+            None,
+            tool_infos.current_agent_step,
+            ts,
+            origin="judge_success",
+        )
 
 
     def _get_logs(self, env_id: int) -> Tuple[List[Log], List[Log]]:

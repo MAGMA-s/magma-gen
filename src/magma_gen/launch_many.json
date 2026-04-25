@@ -7,14 +7,9 @@
   },
   "blocks": [
     {
-      "name": "color_def",
-      "definition": "color_sorting.SortingDefinition",
-      "count": 8
-    },
-    {
-      "name": "laundry_def",
-      "definition": "laundry.LaundryDefinition",
-      "count": 5
+      "name": "team_coffee",
+      "definition": "make_coffee.TeamDefinition",
+      "count": 6
     }
   ]
 }
