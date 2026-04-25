@@ -680,7 +680,7 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
         action={"name": "take", "arguments": {"target": "cube"}},
     )
     root.add_child(fixed_node)
-    recovery_situation = _attach_recovery_child(fixed_node, status_dict=status_dict)
+    original_recovery_situation = _attach_recovery_child(fixed_node, status_dict=status_dict)
 
     counter_manager = _FakeCounterManager()
     graph_manager = _FakeGraphForEnd()
@@ -724,9 +724,9 @@ def test_single_end_fix_and_recovery_attach_recovery_to_original_fixed_node() ->
     fixed_reinjected = manager.coaching_pending.get()
     recovery_reinjected = manager.coaching_pending.get()
     assert fixed_reinjected.get_parent() is root
-    assert recovery_reinjected.get_parent() is recovery_situation
-    assert recovery_situation.get_parent() is fixed_node
-    assert fixed_node.child is recovery_situation
+    assert recovery_reinjected.get_parent() is original_recovery_situation
+    assert original_recovery_situation.get_parent() is fixed_node
+    assert fixed_node.child is original_recovery_situation
     assert len(fixed_node.alternatives) == 0
     assert recovery_reinjected.get_parent() is not fixed_reinjected.get_parent()
     assert counter_manager.registered == [(0, True)]
@@ -862,8 +862,8 @@ def test_single_end_recovery_builds_situation_when_child_is_missing() -> None:
     queued_node = manager.coaching_pending.get()
     recovery_situation = queued_node.get_parent()
     assert recovery_situation.get_parent() is fixed_node
-    assert recovery_situation in fixed_node.alternatives
-    assert fixed_node.child is not recovery_situation if hasattr(fixed_node, "child") else True
+    assert fixed_node.child is recovery_situation
+    assert len(fixed_node.alternatives) == 0
     assert recovery_situation.get_situation().instruction.get_content() == json.dumps(status_dict)
     assert counter_manager.registered == [(0, True)]
     assert counter_manager.deleted == [(0, 1)]
@@ -938,7 +938,7 @@ def test_dual_export_serializes_coaching_dict_for_commander_and_memorizer(tmp_pa
 
 
 def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
-    def _run_builder(answer_coaching):
+    def _run_builder(answer_coaching, answer_type=2):
         builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
         builder.nb_of_augment = 1
         builder.c_datas = Queue()
@@ -947,7 +947,7 @@ def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
             "answers": [
                 {
                     "data": {"action": {"name": "take"}},
-                    "type": 2,
+                    "type": answer_type,
                     "file": "leaf",
                     "score": {"stage_0": {"optimal": 0, "non-optimal": 0, "total_child": 1}},
                     "coaching": answer_coaching,
@@ -965,6 +965,18 @@ def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
         "diagnostic_types": [],
         "trajectory_diagnostic_applied": False,
     })
+    coached_but_faulty = _run_builder({
+        "type_coaching": "format_error:format_fix",
+        "diagnosed_as_faulty": True,
+        "diagnostic_types": ["failure:generic_divergence"],
+        "trajectory_diagnostic_applied": True,
+    })
+    coached_but_catastrophic = _run_builder({
+        "type_coaching": "format_error:format_fix",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": False,
+    }, answer_type=-1)
     diagnosed_only = _run_builder({
         "type_coaching": None,
         "diagnosed_as_faulty": True,
@@ -973,7 +985,62 @@ def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
     })
 
     assert coached == [{"action": {"name": "take"}}]
+    assert coached_but_faulty == []
+    assert coached_but_catastrophic == []
     assert diagnosed_only == []
+
+
+def test_single_sft_builder_discards_faulty_and_catastrophic_before_ranking() -> None:
+    builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
+    builder.nb_of_augment = 1
+    builder.c_datas = Queue()
+    builder._load_file = lambda folder, filename: {
+        "situation": {},
+        "answers": [
+            {
+                "data": {"action": {"name": "faulty-best"}},
+                "type": 2,
+                "file": "leaf",
+                "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                "coaching": {
+                    "type_coaching": "failure:generic_divergence",
+                    "diagnosed_as_faulty": True,
+                    "diagnostic_types": ["failure:generic_divergence"],
+                    "trajectory_diagnostic_applied": True,
+                },
+            },
+            {
+                "data": {"action": {"name": "kept"}},
+                "type": 2,
+                "file": "leaf",
+                "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                "coaching": {
+                    "type_coaching": None,
+                    "diagnosed_as_faulty": False,
+                    "diagnostic_types": [],
+                    "trajectory_diagnostic_applied": False,
+                },
+            },
+            {
+                "data": {"action": {"name": "catastrophic"}},
+                "type": -1,
+                "file": "leaf",
+                "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                "coaching": {
+                    "type_coaching": None,
+                    "diagnosed_as_faulty": False,
+                    "diagnostic_types": [],
+                    "trajectory_diagnostic_applied": False,
+                },
+            },
+        ],
+    }
+    builder._randomize_situation = lambda tools, situation, answer: [answer]
+    builder._send_to_workers = lambda payload: None
+
+    builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "0.json", 0)
+
+    assert list(builder.c_datas.queue) == [{"action": {"name": "kept"}}]
 
 
 def test_dual_sft_builder_edge_case_uses_type_coaching_only() -> None:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Dict, Tuple
+from typing import List, Dict
 import json
 
 from magma_core.protocol.payload.dataset_build_payload import EvaluateLeafPayload, CompareLeafPayload, BasePayload
@@ -26,13 +26,21 @@ class LazyCommanderScorer(SpecificScorer):
                     out.append(data)
             return out
 
-        elif best is not None and best != "NONE":
+        elif best == "NONE":
+            return []
+
+        elif best is not None:
             full = original_payload.get_data()
-            if isinstance(best,int) and best > 0 and best < len(full["answers"]):
+            try:
+                best = int(best)
+            except (TypeError, ValueError):
+                best = None
+
+            if isinstance(best, int) and 0 <= best < len(full["answers"]):
                 for situation in full["situations"]:
                     data = situation.copy()
                     data["answers"] = json.dumps(full["answers"][best])
-                    
+                    out.append(data)
             return out
         
         print("[COM-SCORER] Failed to extract data from the payload")

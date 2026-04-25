@@ -3,12 +3,23 @@
 
 
 from typing import List, Dict
+import json
 from . import SingleAgentDatasetBuilder
 
 class SFT_SA_Builder(SingleAgentDatasetBuilder):
     """
     Single Agent version of the SFT builder
     """
+    def _is_faulty_answer(self, answer: Dict) -> bool:
+        coaching = answer.get("coaching") or {}
+        return coaching.get("diagnosed_as_faulty", False)
+
+    def _is_catastrophic_answer(self, answer: Dict) -> bool:
+        return answer.get("type") == -1
+
+    def _is_export_candidate(self, answer: Dict) -> bool:
+        return not self._is_faulty_answer(answer) and not self._is_catastrophic_answer(answer)
+
     def _compute_score(self, score : Dict, gamma : float, non_optimal_penality : float = 0.5) -> float:
         depth = 1
         s = 0
@@ -18,26 +29,62 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
             depth+=1
         return s
 
+    def _action_signature(self, answer_data: Dict) -> str:
+        return json.dumps(answer_data.get("action", None), sort_keys=True)
+
+    def _select_best_scored_answers(self, scored_answers: List[Dict], delta: float) -> List[Dict]:
+        if len(scored_answers) == 0:
+            return []
+
+        max_score = max(answer["score"] for answer in scored_answers)
+        if max_score <= delta:
+            return []
+
+        candidates = [
+            answer for answer in scored_answers
+            if max_score - answer["score"] <= delta
+        ]
+        candidates.sort(key=lambda answer: (-answer["score"], answer["index"]))
+
+        out = []
+        seen_actions = set()
+        for answer in candidates:
+            action_signature = self._action_signature(answer["data"])
+            if action_signature in seen_actions:
+                continue
+            seen_actions.add(action_signature)
+            out.append(answer["data"])
+
+        return out
+
     def _recursive_commander_scoring(self, config : Dict, filename: str, stage : int):
         data = self._load_file(config["commander_folder"], filename)
         out = []
-        scores = []
-        scored_data = []
+        scored_answers = []
         delta = 0.1
 
         compare = []
-        for answer in data["answers"]:
+        cur_stage = stage
+        for idx, answer in enumerate(data["answers"]):
+            export_candidate = self._is_export_candidate(answer)
 
             if isinstance(answer["data"],str) or "bad_answer" in answer["data"]: #bad format
                 continue
 
+            if answer["type"] == 3:
+                cur_stage = max(stage - 1, 0)
+
             if answer["score"] == {}: 
                 if answer["type"] != 3:
                     raise RuntimeError("An empty score which is not additional was found")
-                if answer["data"]["action"] == {}: compare.append(answer['data']) #We do not want additional data with some actions
-            else:     
-                scores.append(self._compute_score(answer["score"], gamma=0.4))
-                scored_data.append(answer['data'])
+                if export_candidate and answer["data"]["action"] == {}:
+                    compare.append(answer['data']) #We do not want additional data with some actions
+            elif export_candidate:
+                scored_answers.append({
+                    "score": self._compute_score(answer["score"], gamma=0.4),
+                    "data": answer["data"],
+                    "index": idx,
+                })
 
             if answer["type"] == 1 or answer["type"]==2:
                 precedent_sucess = True
@@ -55,34 +102,21 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
 
         if len(compare) == 1:
             base_data = self._randomize_situation(config['tools'], data['situation'],{})
-            payload = self._com_scorer.build_leaf_evaluation(compare[0], base_data, stage-1, True)
+            payload = self._com_scorer.build_leaf_evaluation(compare[0], base_data, cur_stage, True)
             self._send_to_workers(payload)
         elif len(compare) > 1: # TO DO Implement to handle answer in case of errors.
             base_data = self._randomize_situation(config['tools'], data['situation'],{})
-            payload = self._com_scorer.build_leaf_comparison(compare, base_data, stage-1, True)
+            payload = self._com_scorer.build_leaf_comparison(compare, base_data, cur_stage, True)
             self._send_to_workers(payload)
 
-        if len(scores) != 0:
-
-            max_score = max(scores)
-
-            coaching = data["answers"][0].get("coaching", {}) if len(data["answers"]) == 1 else {}
-            if len(data["answers"]) == 1 and coaching.get("type_coaching") is not None:
-                # Edge case with coached data
-                new = self._randomize_situation(config['tools'], data['situation'],data["answers"][0]["data"])
-                out.extend(new)
-            elif max_score > delta:
-                valid_data = [
-                    scored_data[i] for i, s in enumerate(scores)
-                    if max_score - s <= delta
-                ]
-
-                for d in valid_data:
-                    new = self._randomize_situation(config['tools'], data['situation'],d)
-                    out.extend(new)
-            else:
-                # print("[BUILDER] Skipping a commander data due to low score : ", max_score)
+        if len(scored_answers) != 0:
+            selected_data = self._select_best_scored_answers(scored_answers, delta)
+            if len(selected_data) == 0:
                 return
+
+            for d in selected_data:
+                new = self._randomize_situation(config['tools'], data['situation'],d)
+                out.extend(new)
 
         for data in out:
             self.c_datas.put(data)
