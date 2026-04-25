@@ -1,0 +1,20 @@
+{
+  "defaults": {
+    "args": ["--mode", "single"],
+    "start_index": 1,
+    "width": 0,
+    "separator": "-"
+  },
+  "blocks": [
+    {
+      "name": "color_def",
+      "definition": "color_sorting.SortingDefinition",
+      "count": 8
+    },
+    {
+      "name": "laundry_def",
+      "definition": "laundry.LaundryDefinition",
+      "count": 5
+    }
+  ]
+}
