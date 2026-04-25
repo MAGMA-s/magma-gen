@@ -9,6 +9,8 @@ from .coach_base import SharedCoachingState
 from magma_core.protocol.payload.failure_coaching import (
     FailureDiagnosticPayload,
     FailureFixPayload,
+    FailureTextOnlyAnswerDiagnosticPayload,
+    FailureTextOnlyAnswerFixPayload,
     FailureTextOnlyFixPayload,
     MissingActionDiagnosticPayload,
     MissingActionFixPayload,
@@ -51,6 +53,7 @@ class FailureCoaching(BaseCoach):
             raise RuntimeError(f"Unexpected request family {request.terminal_event} for failure coach")
         if request.focus not in {
             RepairFocus.TEXT_ONLY_REWRITE,
+            RepairFocus.ANSWER_DIVERGENCE,
             RepairFocus.GENERIC_DIVERGENCE,
             RepairFocus.MISSING_ACTION_FIX,
         }:
@@ -81,6 +84,44 @@ class FailureCoaching(BaseCoach):
             )
             self.fixed_node = request.target_node
             self.shared_state.submit(payload, callback=self._on_failure_correction)
+            return True
+
+        if request.focus == RepairFocus.ANSWER_DIVERGENCE:
+            text_only_memory = self._get_text_constraints_before_stage(
+                request.stage_id,
+                context.stages_description,
+            )
+            diagnosable_steps = self._get_diagnosable_steps(request)
+            if len(diagnosable_steps) <= 1:
+                target_step = diagnosable_steps[-1]
+                if not isinstance(target_step.node, AgentNode):
+                    raise RuntimeError("Text-only answer correction currently supports only AgentNode targets")
+                payload = FailureTextOnlyAnswerFixPayload(
+                    old_messages=[],
+                    stage_description=stage_description,
+                    tools=context.tools,
+                    original_query=request.steps[0].query,
+                    current_query=target_step.query,
+                    current_memory=text_only_memory,
+                    model_answer=target_step.node.get_data(),
+                    id=0,
+                )
+                self.fixed_node = target_step.node
+                self.shared_state.submit(payload, callback=self._on_failure_correction)
+                return True
+
+            payload = FailureTextOnlyAnswerDiagnosticPayload(
+                stage_description=stage_description,
+                original_instruction=request.steps[0].query,
+                original_memory=text_only_memory,
+                trajectory=self._build_action_trajectory(request),
+                tools=context.tools,
+                id=0,
+            )
+            if self.current_payload is not None:
+                raise RuntimeError("Trying to set a new payload while precedent is still active")
+            self.current_payload = payload
+            self.shared_state.submit(payload, callback=self._on_text_only_answer_diagnostic)
             return True
 
         if request.focus == RepairFocus.MISSING_ACTION_FIX:
@@ -169,6 +210,34 @@ class FailureCoaching(BaseCoach):
         )
         self.shared_state.submit(payload, callback=self._on_failure_correction)
 
+    def _on_text_only_answer_diagnostic(self, fut: Future):
+        _, list_messages = fut.result()
+        if self.current_payload is None:
+            raise RuntimeError("Getting a text-only answer diagnostic but current payload is None")
+        if self.request is None:
+            raise RuntimeError("Text-only answer diagnostic callback lost track of its request")
+        request = self.request
+
+        target_step = self._get_generic_failure_target_step(list_messages, request)
+        if target_step is None:
+            self._abort_request(request)
+            return
+        if not isinstance(target_step.node, AgentNode):
+            raise RuntimeError("Text-only answer correction currently supports only AgentNode targets")
+
+        self.fixed_node = target_step.node
+        payload = FailureTextOnlyAnswerFixPayload(
+            old_messages=list_messages,
+            stage_description=self.current_payload.description,  # type: ignore[attr-defined]
+            tools=self.current_payload.tools,  # type: ignore[attr-defined]
+            original_query=request.steps[0].query,
+            current_query=target_step.query,
+            current_memory=self.current_payload.memory_constraints,  # type: ignore[attr-defined]
+            model_answer=target_step.node.get_data(),
+            id=0,
+        )
+        self.shared_state.submit(payload, callback=self._on_failure_correction)
+
     def _on_missing_action_diagnostic(self, fut: Future):
         _, list_messages = fut.result()
         if self.current_payload is None:
@@ -191,9 +260,13 @@ class FailureCoaching(BaseCoach):
         if self.request is None:
             raise RuntimeError("Failure correction callback lost track of its request")
         request = self.request
+        require_action_key = request.focus in {
+            RepairFocus.ANSWER_DIVERGENCE,
+            RepairFocus.MISSING_ACTION_FIX,
+        }
         parsed_answer = self._parse_json_answer(
             out,
-            require_action_key=request.focus == RepairFocus.MISSING_ACTION_FIX,
+            require_action_key=require_action_key,
             require_non_empty_action=request.focus == RepairFocus.MISSING_ACTION_FIX,
         )
         if parsed_answer is None:

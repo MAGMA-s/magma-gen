@@ -24,6 +24,7 @@ class RepairFocus(Enum):
     TEXT_ONLY_REWRITE = "text_only_rewrite"
     MISSING_ACTION_FIX = "missing_action_fix"
     FORMAT_FIX = "format_fix"
+    ANSWER_DIVERGENCE = "answer_divergenve" # for text only with tools
 
 CoachName = Literal["bad_call", "failure", "format", "recovery", "suboptimal"]
 
@@ -38,6 +39,7 @@ SUPPORTED_COACHING_ROUTES: dict[tuple["CoachingTerminalEvent", "RepairFocus"], C
     (CoachingTerminalEvent.FAILURE, RepairFocus.BAD_CALL_FIX_WITH_RECOVERY): "bad_call",
     (CoachingTerminalEvent.FAILURE, RepairFocus.GENERIC_DIVERGENCE): "failure",
     (CoachingTerminalEvent.FAILURE, RepairFocus.TEXT_ONLY_REWRITE): "failure",
+    (CoachingTerminalEvent.FAILURE, RepairFocus.ANSWER_DIVERGENCE): "failure",
     (CoachingTerminalEvent.FAILURE, RepairFocus.INJECTION_DIVERGENCE): "recovery",
     (CoachingTerminalEvent.FAILURE, RepairFocus.RECOVER_PLANNER_ERROR): "recovery",
     (CoachingTerminalEvent.FAILURE, RepairFocus.INFORM_PLANNER_ERROR): "recovery",
@@ -118,6 +120,9 @@ def is_trajectory_diagnostic_focus(
             CoachingTerminalEvent.FAILURE,
         }
 
+    if focus == RepairFocus.ANSWER_DIVERGENCE:
+        return terminal_event == CoachingTerminalEvent.FAILURE
+
     return focus == RepairFocus.INJECTION_DIVERGENCE and terminal_event in {
         CoachingTerminalEvent.FAILURE,
         CoachingTerminalEvent.NO_ACTION,
@@ -196,4 +201,6 @@ class CoachingRequest:
         """
         Return True if this request implies a diagnostic.
         """
+        if self.focus == RepairFocus.ANSWER_DIVERGENCE:
+            return len([step for step in self.steps if step.diagnosable]) > 1
         return is_trajectory_diagnostic_focus(self.terminal_event, self.focus)

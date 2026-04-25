@@ -357,9 +357,11 @@ class CoachingRouter:
         if (
             terminal_event == CoachingTerminalEvent.FAILURE
             and stage_description.get("text_only", False)
-            and not stage_description.get("allow_tools_before_answer", False)
         ):
-            return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+            if not stage_description.get("allow_tools_before_answer", False):
+                return [(RepairFocus.TEXT_ONLY_REWRITE, terminal_step.node)]
+            else:
+                return [(RepairFocus.ANSWER_DIVERGENCE, terminal_step.node)]
         
         planner_focus, planner_target = self._get_planner_error_focus(steps, terminal_event)
         if planner_focus is not None and planner_target is not None:
@@ -416,7 +418,7 @@ class CoachingRouter:
         
         if is_trajectory_diagnostic_focus(context.terminal_event, focus):
             effective_size = len(context.diagnosable_steps)
-            if effective_size <= 1:
+            if effective_size <= 1 and focus != RepairFocus.ANSWER_DIVERGENCE:
                 self.logger.info(
                     (
                         "Skipping coaching request for node=%d stage=%d because a previous trajectory "
