@@ -39,6 +39,14 @@ class DualNodeEndManager(BaseNodeEndManager):
     def has_coaching_pending(self) -> bool:
         with self.mem_lock:
             return not self.coaching_pending.empty() or len(self.memory_pending) > 0
+
+    def format_debug_snapshot(self) -> str:
+        with self.mem_lock:
+            memory_pending = sorted(self.memory_pending.keys())
+        return (
+            f"end_coaching_pending={self.coaching_pending.qsize()} "
+            f"end_memory_pending={memory_pending or '-'}"
+        )
     
     def extract_coaching_pending_nodes(self, max_update_size : int) -> List[CommanderNode]:
         """

@@ -106,7 +106,7 @@ class RecoveryCoaching(BaseCoach):
             self.recovery_status_dict = copy.deepcopy(status_return)
 
         self.current_payload = payload
-        self.shared_state.submit(payload, callback=callback)
+        self._submit_payload(payload, callback=callback)
         return True
 
     def _get_injection_target_step(
@@ -190,7 +190,7 @@ class RecoveryCoaching(BaseCoach):
             id=0,
         )
         self.current_payload = payload
-        self.shared_state.submit(payload, callback=self._on_injection_fix)
+        self._submit_payload(payload, callback=self._on_injection_fix)
 
     def _on_injection_fix(self, fut: Future) -> None:
         _, out = fut.result()

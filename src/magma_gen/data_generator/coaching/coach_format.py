@@ -47,7 +47,7 @@ class FormatCoaching(BaseCoach):
             id=target_node.get_id(),
         )
         self._set_request(request)
-        self.shared_state.submit(payload, callback=self._on_format_correction)
+        self._submit_payload(payload, callback=self._on_format_correction)
         return True
 
     def _parse_corrected_answer(self, raw_output: str):

@@ -91,6 +91,98 @@ def test_launch_cli_overrides_max_launch_per_stage(monkeypatch, _stub_magma_scen
     assert override["generate"]["max_start_per_stage"] == 3
 
 
+def test_launch_export_cli_accepts_skip_pre_made(monkeypatch) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["launch_export.py", "out", "SFT", "--skip_pre_made"],
+    )
+
+    args = launch_export_module.parse_args()
+
+    assert args.skip_pre_made is True
+
+
+def test_launch_export_splits_pre_made_folders(tmp_path) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    done_folder = tmp_path / "done"
+    todo_folder = tmp_path / "todo"
+    done_folder.mkdir()
+    todo_folder.mkdir()
+    (done_folder / "commander_data.json").write_text("[]")
+
+    to_process, skipped = launch_export_module.split_pre_made_folders(
+        [str(done_folder), str(todo_folder)],
+        launch_export_module.SFT_SA_Builder,
+    )
+
+    assert to_process == [str(todo_folder)]
+    assert skipped == [str(done_folder)]
+
+
+def test_launch_export_resolves_data_folder_relative_to_config_folder(tmp_path) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    run_folder = tmp_path / "moved_output" / "team_coffee-1"
+    commander_folder = run_folder / "commander_datas"
+    commander_folder.mkdir(parents=True)
+
+    config = launch_export_module.normalize_config_data_folders(
+        {
+            "mode": "single",
+            "commander_folder": "output/team_coffee-1/commander_datas",
+        },
+        str(run_folder),
+    )
+
+    assert config["commander_folder"] == str(commander_folder)
+
+
+def test_launch_export_missing_sources_do_not_load_backends(monkeypatch, tmp_path) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    incomplete_folder = tmp_path / "incomplete"
+    incomplete_folder.mkdir()
+    (incomplete_folder / "config.json").write_text(
+        '{"mode": "single", "commander_folder": "missing/commander_datas"}'
+    )
+
+    def _fail_load(_path):
+        raise AssertionError("MAGMAConfig.load should not run without processable folders")
+
+    monkeypatch.setattr(launch_export_module.MAGMAConfig, "load", _fail_load)
+
+    args = SimpleNamespace(
+        folder_name=str(tmp_path),
+        export_type="SFT",
+        memorizer_mode="none",
+        skip_pre_made=False,
+    )
+
+    launch_export_module.main(args)
+
+
+def test_launch_export_skip_pre_made_does_not_load_backends(monkeypatch, tmp_path) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    done_folder = tmp_path / "done"
+    done_folder.mkdir()
+    (done_folder / "config.json").write_text("{}")
+    (done_folder / "commander_data.json").write_text("[]")
+
+    def _fail_load(_path):
+        raise AssertionError("MAGMAConfig.load should not run when every folder is skipped")
+
+    monkeypatch.setattr(launch_export_module.MAGMAConfig, "load", _fail_load)
+
+    args = SimpleNamespace(
+        folder_name=str(tmp_path),
+        export_type="SFT",
+        memorizer_mode="none",
+        skip_pre_made=True,
+    )
+
+    launch_export_module.main(args)
+
+
 def test_build_submit_worker_uses_pool_for_one_backend(monkeypatch, _stub_magma_scenarios) -> None:
     base_gen_runner_module = importlib.import_module("magma_gen.runners.base_gen_runner")
 

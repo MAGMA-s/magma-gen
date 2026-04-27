@@ -83,7 +83,7 @@ class FailureCoaching(BaseCoach):
                 id=0,
             )
             self.fixed_node = request.target_node
-            self.shared_state.submit(payload, callback=self._on_failure_correction)
+            self._submit_payload(payload, callback=self._on_failure_correction)
             return True
 
         if request.focus == RepairFocus.ANSWER_DIVERGENCE:
@@ -107,7 +107,7 @@ class FailureCoaching(BaseCoach):
                     id=0,
                 )
                 self.fixed_node = target_step.node
-                self.shared_state.submit(payload, callback=self._on_failure_correction)
+                self._submit_payload(payload, callback=self._on_failure_correction)
                 return True
 
             payload = FailureTextOnlyAnswerDiagnosticPayload(
@@ -121,7 +121,7 @@ class FailureCoaching(BaseCoach):
             if self.current_payload is not None:
                 raise RuntimeError("Trying to set a new payload while precedent is still active")
             self.current_payload = payload
-            self.shared_state.submit(payload, callback=self._on_text_only_answer_diagnostic)
+            self._submit_payload(payload, callback=self._on_text_only_answer_diagnostic)
             return True
 
         if request.focus == RepairFocus.MISSING_ACTION_FIX:
@@ -142,7 +142,7 @@ class FailureCoaching(BaseCoach):
             if self.current_payload is not None:
                 raise RuntimeError("Trying to set a new payload while precedent is still active")
             self.current_payload = payload
-            self.shared_state.submit(payload, callback=self._on_missing_action_diagnostic)
+            self._submit_payload(payload, callback=self._on_missing_action_diagnostic)
             return True
 
         if not isinstance(request.target_node, AgentNode):
@@ -159,7 +159,7 @@ class FailureCoaching(BaseCoach):
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new payload while precedent is still active")
         self.current_payload = payload
-        self.shared_state.submit(payload, callback=self._on_action_diagnostic)
+        self._submit_payload(payload, callback=self._on_action_diagnostic)
         return True
 
     def _get_generic_failure_target_step(
@@ -208,7 +208,7 @@ class FailureCoaching(BaseCoach):
             dual_mode=False,
             id=0,
         )
-        self.shared_state.submit(payload, callback=self._on_failure_correction)
+        self._submit_payload(payload, callback=self._on_failure_correction)
 
     def _on_text_only_answer_diagnostic(self, fut: Future):
         _, list_messages = fut.result()
@@ -236,7 +236,7 @@ class FailureCoaching(BaseCoach):
             model_answer=target_step.node.get_data(),
             id=0,
         )
-        self.shared_state.submit(payload, callback=self._on_failure_correction)
+        self._submit_payload(payload, callback=self._on_failure_correction)
 
     def _on_missing_action_diagnostic(self, fut: Future):
         _, list_messages = fut.result()
@@ -252,7 +252,7 @@ class FailureCoaching(BaseCoach):
             attributes=request.target_node.get_situation().attributes,
             id=0,
         )
-        self.shared_state.submit(payload, callback=self._on_failure_correction)
+        self._submit_payload(payload, callback=self._on_failure_correction)
         
     
     def _on_failure_correction(self, fut : Future):

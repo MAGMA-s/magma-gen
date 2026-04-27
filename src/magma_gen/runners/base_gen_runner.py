@@ -130,6 +130,11 @@ class GenerationRunner(ABC):
         )
 
         self.output_path = output_folder
+        self.stall_timeout_s = self._read_float_env("MAGMA_GEN_STALL_TIMEOUT_SECONDS", 600.0)
+        self.stall_warning_interval_s = self._read_float_env(
+            "MAGMA_GEN_STALL_WARNING_INTERVAL_SECONDS",
+            120.0,
+        )
 
         self._model_infos = self.agent_manager.send_to_container({},mode="get_infos")
         # model_infos = {"debug":"debug"}
@@ -158,8 +163,17 @@ class GenerationRunner(ABC):
         tool_calls = {}
         last_progress_log = time.time()
         progress_log_interval = 30.0
+        last_progress_at = time.time()
+        last_progress_reason = "generation_started"
+        last_watchdog_log_at = last_progress_at
 
         self.progress_logger.info("RUN | generation_started")
+        if self.stall_timeout_s > 0:
+            self.progress_logger.info(
+                "RUN | stall_watchdog=enabled | timeout_seconds=%.1f | warning_interval_seconds=%.1f",
+                self.stall_timeout_s,
+                self.stall_warning_interval_s,
+            )
         try:
             while True:
                 if update_waiting_env:
@@ -181,6 +195,9 @@ class GenerationRunner(ABC):
                         out = self.node_end_manager.node_ended(node_id,tool_status)
                         update_waiting_env = True
                     self._log_grouped_completion_events()
+                    last_progress_at = time.time()
+                    last_progress_reason = f"tools_ended:{len(tools_ended)}"
+                    last_watchdog_log_at = last_progress_at
                 else:
                     if not self.keep_alive():
                         break
@@ -188,6 +205,10 @@ class GenerationRunner(ABC):
                 if self.coaching_manager is not None and self.coaching_manager.has_pending_answer():
                     coaching_hints = self.coaching_manager.get_recent_coaching()
                     self.node_end_manager.add_coaching_nodes(coaching_hints)
+                    if coaching_hints:
+                        last_progress_at = time.time()
+                        last_progress_reason = f"coaching_answers:{len(coaching_hints)}"
+                        last_watchdog_log_at = last_progress_at
 
                 tool_calls = self.agent_manager.get_next_actions()
                 # print(manager.running[0:10])
@@ -195,6 +216,9 @@ class GenerationRunner(ABC):
                 if tool_calls:
                     # tool_calls = self._build_debug_tool_call({"default_system":{"press_button"}})
                     update_waiting_env = True
+                    last_progress_at = time.time()
+                    last_progress_reason = f"model_actions:{len(tool_calls)}"
+                    last_watchdog_log_at = last_progress_at
 
                 now = time.time()
                 if now - last_progress_log >= progress_log_interval:
@@ -207,12 +231,37 @@ class GenerationRunner(ABC):
                     )
                     last_progress_log = now
 
+                should_stop, last_watchdog_log_at = self._check_stall_watchdog(
+                    now=now,
+                    last_progress_at=last_progress_at,
+                    last_progress_reason=last_progress_reason,
+                    last_watchdog_log_at=last_watchdog_log_at,
+                )
+                if should_stop:
+                    break
+
                 if self.tools_executor._gui:
                     self._env_ref.render_human()
         except KeyboardInterrupt as e:
             self.progress_logger.info("EXIT | interrupted_by_user")
 
         return self.export(c_path,m_path)
+
+    @staticmethod
+    def _read_float_env(name: str, default: float) -> float:
+        raw_value = os.environ.get(name)
+        if raw_value is None:
+            return default
+        try:
+            return float(raw_value)
+        except ValueError:
+            logging.getLogger("RUNNER").warning(
+                "Ignoring invalid %s=%r; using %.1f",
+                name,
+                raw_value,
+                default,
+            )
+            return default
 
     def _log_task_overview(self):
         task_ref = self.tools_executor.task_ref
@@ -286,6 +335,58 @@ class GenerationRunner(ABC):
                 route,
                 node_ids,
             )
+
+    def _build_liveness_snapshot(self) -> str:
+        graph_snapshot = self.data_manager.format_debug_snapshot()
+        end_snapshot = self.node_end_manager.format_debug_snapshot()
+        if self.coaching_manager is None:
+            coaching_snapshot = "coaching=disabled"
+        else:
+            coaching_snapshot = self.coaching_manager.format_debug_snapshot()
+        counter_snapshot = self.counter_manager.format_all_stage_progress(
+            len(self._task_description["stages_description"]),
+            active_only=True,
+        )
+        return (
+            f"{graph_snapshot} | {coaching_snapshot} | {end_snapshot} | "
+            f"counter={counter_snapshot}"
+        )
+
+    def _check_stall_watchdog(
+        self,
+        *,
+        now: float,
+        last_progress_at: float,
+        last_progress_reason: str,
+        last_watchdog_log_at: float,
+    ) -> tuple[bool, float]:
+        if self.stall_timeout_s <= 0:
+            return False, last_watchdog_log_at
+
+        idle_seconds = now - last_progress_at
+        if idle_seconds >= self.stall_timeout_s:
+            self.progress_logger.warning(
+                "EXIT | reason=stalled_no_progress | idle_seconds=%.1f | last_progress=%s | %s",
+                idle_seconds,
+                last_progress_reason,
+                self._build_liveness_snapshot(),
+            )
+            return True, now
+
+        if (
+            self.stall_warning_interval_s > 0
+            and idle_seconds >= self.stall_warning_interval_s
+            and now - last_watchdog_log_at >= self.stall_warning_interval_s
+        ):
+            self.progress_logger.warning(
+                "WATCHDOG | no_progress | idle_seconds=%.1f | last_progress=%s | %s",
+                idle_seconds,
+                last_progress_reason,
+                self._build_liveness_snapshot(),
+            )
+            return False, now
+
+        return False, last_watchdog_log_at
     
     def export(self, c_path : str, m_path : str) -> NodeResult:
         

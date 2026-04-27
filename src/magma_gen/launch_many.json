@@ -7,9 +7,9 @@
   },
   "blocks": [
     {
-      "name": "team_coffee",
-      "definition": "make_coffee.TeamDefinition",
-      "count": 6
+      "name": "laundry_def",
+      "definition": "laundry.MainDefinition",
+      "count": 3
     }
   ]
 }

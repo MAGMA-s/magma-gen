@@ -18,6 +18,7 @@ import importlib.util
 import logging
 import sys
 import types
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -186,6 +187,14 @@ class _TestCoach(BaseCoach):
         context: CoachingBuildContext,
     ) -> bool:
         return False
+
+
+class _ImmediateWorker:
+    def submit(self, payload, callback):
+        fut = Future()
+        fut.set_result((0, "ok"))
+        callback(fut)
+        return fut
 
 
 def _build_router() -> CoachingRouter:
@@ -1227,6 +1236,39 @@ def test_shared_state_blocks_same_coaching_type_when_target_parent_matches() -> 
     assert first_running is running_request
     assert blocked_while_running is None
     assert coach.shared_state.get_waiting_ids_view() == [blocked_same_parent]
+
+
+def test_coach_callback_failure_aborts_active_request() -> None:
+    _, nodes = _build_agent_chain(
+        actions=[{"name": "take"}, {"name": "place"}],
+        summaries=[
+            _make_summary(ToolErrorFlag.NONE),
+            _make_summary(ToolErrorFlag.NONE, result=False, stage_success=StageSuccess.FAILED),
+        ],
+    )
+    coach = _TestCoach(SharedCoachingState(_ImmediateWorker()))  # type: ignore[arg-type]
+    request = _make_request(
+        terminal_node=nodes[-1],
+        target_node=nodes[-1],
+        focus=RepairFocus.GENERIC_DIVERGENCE,
+        terminal_event=CoachingTerminalEvent.FAILURE,
+        traj_id=[1, 2],
+    )
+    coach._set_request(request)
+    coach.shared_state.running_requests[request.request_id] = request
+    coach.shared_state.running_started_at[request.request_id] = 0.0
+
+    def broken_callback(_: Future) -> None:
+        raise RuntimeError("boom")
+
+    coach._submit_payload(SimpleNamespace(), broken_callback)  # type: ignore[arg-type]
+
+    answers = coach.shared_state.get_waiting_answer()
+
+    assert not coach.shared_state.has_request(request.request_id)
+    assert len(answers) == 1
+    assert answers[0].fixed_node is nodes[-1]
+    assert answers[0].traj_solved == 1
 
 
 def test_complete_request_keeps_other_running_requests_alive() -> None:

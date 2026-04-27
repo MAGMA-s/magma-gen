@@ -17,6 +17,9 @@ class SingleNodeEndManager(BaseNodeEndManager):
 
     def has_coaching_pending(self) -> bool:
         return not self.coaching_pending.empty()
+
+    def format_debug_snapshot(self) -> str:
+        return f"end_coaching_pending={self.coaching_pending.qsize()}"
     
     def extract_coaching_pending_nodes(self, max_update_size : int) -> List[AgentNode]:
         """

@@ -3,13 +3,15 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from concurrent.futures import Future
+from typing import Any, Callable, Dict, List, Optional, Sequence
 import logging
 import json
 
 from magma_gen.data_generator.data_graph import NodeInjection
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
+from magma_core.protocol.payload import BasePayload
 
 from .coach_structure import CoachingRequest, TrajectoryStep
 from .coach_shared_state import SharedCoachingState, RequestFinalization
@@ -33,6 +35,7 @@ class BaseCoach(ABC):
 
     def __init__(self, shared_state : SharedCoachingState) -> None:
         self.shared_state = shared_state
+        self.logger = logging.getLogger("COACHING.BASE")
         self.request = None
 
     @abstractmethod
@@ -45,6 +48,50 @@ class BaseCoach(ABC):
 
     def _set_request(self, request: CoachingRequest) -> None:
         self.request = request
+
+    def _submit_payload(
+        self,
+        payload: BasePayload,
+        callback: Callable[[Future], None],
+    ) -> Future:
+        request = self.request
+
+        def _safe_callback(fut: Future) -> None:
+            try:
+                callback(fut)
+            except Exception as exc:
+                request_id = request.request_id if request is not None else None
+                if request is None or not self.shared_state.has_request(request.request_id):
+                    self.logger.exception(
+                        "Coaching callback failed after request finalization request_id=%s payload=%s",
+                        request_id,
+                        payload.__class__.__name__,
+                    )
+                    return
+
+                self.logger.exception(
+                    (
+                        "Coaching callback failed; aborting request_id=%d type=%s "
+                        "stage=%d node=%d target=%d payload=%s error=%s"
+                    ),
+                    request.request_id,
+                    request.coaching_type,
+                    request.stage_id,
+                    request.terminal_node.get_id(),
+                    request.target_node.get_id(),
+                    payload.__class__.__name__,
+                    exc,
+                )
+                try:
+                    self._abort_request(request)
+                except Exception:
+                    self.logger.exception(
+                        "Failed to abort coaching request_id=%d after callback failure; discarding it",
+                        request.request_id,
+                    )
+                    self.shared_state.discard_request(request)
+
+        return self.shared_state.submit(payload, callback=_safe_callback)
 
     def _require_coach_target(
         self,

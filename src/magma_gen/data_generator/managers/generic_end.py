@@ -258,6 +258,9 @@ class BaseNodeEndManager(ABC):
     @abstractmethod
     def extract_coaching_pending_nodes(self, max_update_size : int) -> List:
         raise NotImplementedError("This is not supported for this type of end manager")
+
+    def format_debug_snapshot(self) -> str:
+        return "end_coaching_pending=unknown"
     
 
     ######## HANDLING END OF NODE FROM MANISKILL #############

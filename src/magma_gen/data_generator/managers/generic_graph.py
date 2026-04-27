@@ -351,6 +351,18 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         with self.running_lock:
             run_nb = len(self.running)
         return self.pending.qsize() + run_nb
+
+    def format_debug_snapshot(self) -> str:
+        with self.running_lock:
+            running_ids = sorted(self.running.keys())
+        with self.update_lock:
+            updating = self.update
+        return (
+            f"graph_pending={self.pending.qsize()} "
+            f"graph_running={running_ids or '-'} "
+            f"graph_update={updating} "
+            f"graph_empty_gets={self.no_more_node_availaible}"
+        )
     
     @abstractmethod
     def start_root_nodes(self, l : List[Situation]):

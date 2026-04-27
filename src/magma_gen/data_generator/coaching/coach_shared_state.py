@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Union
 import threading
 import logging
+import time
 
 from magma_core.protocol.payload import BasePayload
 from magma_core.workers import LMWorker, LMWorkerPool
@@ -25,6 +26,7 @@ class SharedCoachingState:
     waiting_answer : List[FixedAnswer] # Completed answers waiting to be reinjected in the graph
     waiting_trajectory : List[CoachingRequest] # Requests waiting to be coached
     running_requests: Dict[int, CoachingRequest] # Requests currently being processed by coaching workers
+    running_started_at: Dict[int, float]
 
     shared_thread_lock: threading.Lock
     dispatch_condition: threading.Condition
@@ -36,6 +38,7 @@ class SharedCoachingState:
         self.waiting_answer = []
         self.waiting_trajectory = []
         self.running_requests = {}
+        self.running_started_at = {}
         self.shared_thread_lock = threading.Lock()
         self.dispatch_condition = threading.Condition(self.shared_thread_lock)
         self.logger = logging.getLogger("COACHING.STATE")
@@ -106,6 +109,7 @@ class SharedCoachingState:
 
             request = self.waiting_trajectory.pop(idx)
             self.running_requests[request.request_id] = request
+            self.running_started_at[request.request_id] = time.time()
             self.logger.info(
                 "Dispatch selected request_id=%d type=%s target=%d traj_id=%s running=%d/%d",
                 request.request_id,
@@ -133,7 +137,7 @@ class SharedCoachingState:
             )
 
     def submit(self, payload : BasePayload, callback):
-        self.worker.submit(payload,callback)
+        return self.worker.submit(payload,callback)
 
    
 
@@ -150,6 +154,48 @@ class SharedCoachingState:
                 len(self.waiting_answer),
             )
 
+    def has_request(self, request_id: int) -> bool:
+        with self.shared_thread_lock:
+            return (
+                request_id in self.running_requests
+                or any(request.request_id == request_id for request in self.waiting_trajectory)
+            )
+
+    @staticmethod
+    def _format_limited_items(items: List[str], limit: int = 12) -> str:
+        if not items:
+            return "-"
+        visible = items[:limit]
+        if len(items) > limit:
+            visible.append(f"+{len(items) - limit} more")
+        return ", ".join(visible)
+
+    def format_debug_snapshot(self) -> str:
+        with self.shared_thread_lock:
+            now = time.time()
+            waiting = [
+                (
+                    f"{request.request_id}:{request.coaching_type}:"
+                    f"s{request.stage_id}:node={request.terminal_node.get_id()}:"
+                    f"target={request.target_node.get_id()}"
+                )
+                for request in self.waiting_trajectory
+            ]
+            running = [
+                (
+                    f"{request.request_id}:{request.coaching_type}:"
+                    f"s{request.stage_id}:node={request.terminal_node.get_id()}:"
+                    f"target={request.target_node.get_id()}:"
+                    f"age={now - self.running_started_at.get(request_id, now):.1f}s"
+                )
+                for request_id, request in self.running_requests.items()
+            ]
+            return (
+                f"coaching_waiting={len(waiting)}[{self._format_limited_items(waiting)}] "
+                f"coaching_running={len(running)}[{self._format_limited_items(running)}] "
+                f"coaching_answers={len(self.waiting_answer)}"
+            )
+
     def _finalize_request_locked(
         self,
         request: CoachingRequest,
@@ -161,6 +207,7 @@ class SharedCoachingState:
         prune_waiting: bool,
     ) -> RequestFinalization:
         self.running_requests.pop(request.request_id, None)
+        self.running_started_at.pop(request.request_id, None)
         self.waiting_trajectory = [
             waiting_request
             for waiting_request in self.waiting_trajectory
@@ -270,6 +317,7 @@ class SharedCoachingState:
         """
         with self.dispatch_condition:
             self.running_requests.pop(request.request_id, None)
+            self.running_started_at.pop(request.request_id, None)
             self.waiting_trajectory = [
                 waiting_request
                 for waiting_request in self.waiting_trajectory

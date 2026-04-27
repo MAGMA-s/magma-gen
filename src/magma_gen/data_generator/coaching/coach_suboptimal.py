@@ -51,7 +51,7 @@ class SuboptimalCoaching(BaseCoach):
         )
 
         self._set_request(request)
-        self.shared_state.submit(payload, callback=self._on_task_diagnostic)
+        self._submit_payload(payload, callback=self._on_task_diagnostic)
         return True
     
     def _on_task_diagnostic(self, fut : Future):
@@ -116,7 +116,7 @@ class SuboptimalCoaching(BaseCoach):
             id=node.get_id(),
         )
         self.fixed_node = node
-        self.shared_state.submit(payload, callback=self._on_correction)
+        self._submit_payload(payload, callback=self._on_correction)
 
     
     def _on_correction(self, fut : Future):

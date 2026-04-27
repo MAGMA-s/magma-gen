@@ -72,7 +72,7 @@ class BadCallCoaching(BaseCoach):
         self._set_request(request)
         self.current_payload = payload
         self.fixed_node = target_node
-        self.shared_state.submit(payload, callback=self._on_bad_call_diagnostic)
+        self._submit_payload(payload, callback=self._on_bad_call_diagnostic)
         return True
 
     def _on_bad_call_diagnostic(self, fut: Future) -> None:
@@ -92,7 +92,7 @@ class BadCallCoaching(BaseCoach):
         )
 
         if request.focus == RepairFocus.BAD_CALL_FIX:
-            self.shared_state.submit(fix_payload, callback=self._on_bad_call_fix)
+            self._submit_payload(fix_payload, callback=self._on_bad_call_fix)
             return
 
         if request.focus != RepairFocus.BAD_CALL_FIX_WITH_RECOVERY:
@@ -108,8 +108,8 @@ class BadCallCoaching(BaseCoach):
             failure_message=recovery_message,
             id=0,
         )
-        self.shared_state.submit(fix_payload, callback=self._on_bad_call_fix_with_recovery_fix)
-        self.shared_state.submit(recovery_payload, callback=self._on_bad_call_fix_with_recovery_recovery)
+        self._submit_payload(fix_payload, callback=self._on_bad_call_fix_with_recovery_fix)
+        self._submit_payload(recovery_payload, callback=self._on_bad_call_fix_with_recovery_recovery)
 
     def _on_bad_call_fix(self, fut: Future) -> None:
         _, out = fut.result()

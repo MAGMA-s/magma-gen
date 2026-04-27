@@ -21,6 +21,9 @@ class DatasetBuilder(ABC):
 
     You can define your own Builder by overriding this base class.
     """
+    COMMANDER_DATA_FILENAME = "commander_data.json"
+    MEMORIZER_DATA_FILENAME = "memorizer_data.json"
+    PRE_MADE_MARKER_FILENAME = COMMANDER_DATA_FILENAME
 
     COM_SCORER_CLS : Type[SpecificScorer]
     _com_scorer : SpecificScorer
@@ -85,6 +88,10 @@ class DatasetBuilder(ABC):
         with open(os.path.join(overall_path, filename), "r") as f:
             out = json.load(f)
         return out
+
+    @classmethod
+    def has_pre_made_export(cls, folder_path : str) -> bool:
+        return os.path.isfile(os.path.join(folder_path, cls.PRE_MADE_MARKER_FILENAME))
     
     def _update_pending_payload(self, payload_id : int):
         """
@@ -168,7 +175,7 @@ class DatasetBuilder(ABC):
     
     def export(self, folder_path : str):
         if not self.c_datas.empty():  
-            with open(os.path.join(folder_path,"commander_data.json"), "w+") as f:
+            with open(os.path.join(folder_path,self.COMMANDER_DATA_FILENAME), "w+") as f:
                 f.write("[\n")
                 while True:
                     item = self.c_datas.get()
@@ -182,7 +189,7 @@ class DatasetBuilder(ABC):
             print("[RUNNER] Warn : Empty commander data list found")
 
         if not self.m_datas.empty():
-            with open(os.path.join(folder_path,"memorizer_data.json"), "w+") as f:
+            with open(os.path.join(folder_path,self.MEMORIZER_DATA_FILENAME), "w+") as f:
                 f.write("[\n")
                 while True:
                     item = self.m_datas.get()

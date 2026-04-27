@@ -217,6 +217,9 @@ class CoachingManager():
         """
         return self.shared_state.keep_alive()
 
+    def format_debug_snapshot(self) -> str:
+        return self.shared_state.format_debug_snapshot()
+
     def get_recent_coaching(self) -> List[FixedAnswer]:
         """
         Return a list of recent fixed nodes
