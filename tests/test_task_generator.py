@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Loan Bernat
 
 from magma_core.base.data_structures import Situation, UserInstruction
+from magma_core.base.errors import BaseError
 from magma_core.base.stage import BaseTaskStage
 from magma_core.base.state import TaskState
 from magma_core.base.tasks import TaskDefinition
@@ -31,6 +32,28 @@ class FixedStepStage(BaseTaskStage):
         self.verification_prompt = "ok"
 
 
+class FirstGeneratedError(BaseError):
+    def initialize(self, obs, env_id):
+        return {"env_id": env_id, "name": self.get_name()}
+
+    def get_description(self, arguments):
+        return ""
+
+
+class SecondGeneratedError(BaseError):
+    def initialize(self, obs, env_id):
+        return {"env_id": env_id, "name": self.get_name()}
+
+    def get_description(self, arguments):
+        return ""
+
+
+class ErrorSamplingStage(FixedStepStage):
+    def __init__(self) -> None:
+        super().__init__(1, "sample an error")
+        self.possible_errors = [FirstGeneratedError(), SecondGeneratedError()]
+
+
 class FixedRequest(BaseRequest):
     def __init__(self, stage_target_steps: list[int]) -> None:
         super().__init__()
@@ -45,6 +68,14 @@ class FixedRequest(BaseRequest):
 
     def apply_request(self, state: TaskState) -> TaskState:
         self.apply_count += 1
+        return state
+
+
+class ErrorSamplingRequest(BaseRequest):
+    def create_stages(self, state: TaskState):
+        return [ErrorSamplingStage()]
+
+    def apply_request(self, state: TaskState) -> TaskState:
         return state
 
 
@@ -77,3 +108,22 @@ def test_task_generator_keeps_first_request_even_if_it_exceeds_budget():
     assert sum(stage.target_steps for stage in task.stages) == 16
     assert len(task.stages) == 1
     assert request.apply_count == 1
+
+
+def test_generated_stages_sample_from_possible_errors(monkeypatch):
+    def choose_last(errors):
+        return errors[-1]
+
+    monkeypatch.setattr("magma_core.base.stage.base_stage.random.choice", choose_last)
+
+    definition = DummyDefinition()
+    definition.active_requests = [ErrorSamplingRequest()]
+
+    task = TaskGenerator(max_total_target_steps=15).generate(definition)
+    task.validate()
+
+    error_state = task.initialize_stage_errors(stage_id=0, obs={}, env_id=7)
+
+    assert error_state == {
+        "SecondGeneratedError": {"env_id": 7, "name": "SecondGeneratedError"}
+    }

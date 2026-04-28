@@ -1,15 +1,41 @@
 {
   "defaults": {
     "args": ["--mode", "single"],
-    "start_index": 1,
+    "max_total_target_steps": 15,
+    "start_index": 2,
     "width": 0,
     "separator": "-"
   },
   "blocks": [
     {
-      "name": "laundry_def",
-      "definition": "laundry.MainDefinition",
-      "count": 3
+      "name": "coffee",
+      "definition": "make_coffee.SimpleDefinition",
+      "count": 6,
+      "max_total_target_steps": 20  
+    },
+    {
+      "name": "coffee-team",
+      "definition": "make_coffee.TeamDefinition",
+      "count": 6,
+      "max_total_target_steps": 20 
+    },
+    {
+      "name": "warehouse-simple",
+      "definition": "warehouse_sorting.SimpleSortingDefinition",
+      "count": 6,
+      "max_total_target_steps": 10
+    },
+    {
+      "name": "warehouse-category",
+      "definition": "warehouse_sorting.SortingCategoryDefinition",
+      "count": 6,
+      "max_total_target_steps": 10
+    },
+    {
+      "name": "color-sort",
+      "definition": "color_sorting.SortingDefinition",
+      "count": 5,
+      "max_total_target_steps": 20
     }
   ]
 }

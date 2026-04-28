@@ -31,7 +31,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
 
     _pending_memory_update : Dict[int,PendingMemoryUpdate]
 
-    def __init__(self, counter_manager: CounterManager, ollama_worker: LMWorker | LMWorkerPool, max_history_length : int) -> None:
+    def __init__(self, counter_manager: CounterManager, ollama_worker: Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
         super().__init__(counter_manager, ollama_worker, max_history_length=max_history_length)
         self._pending_memory_update = {}
     

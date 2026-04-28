@@ -49,7 +49,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
     def __init__(
             self,
-            ollama_worker : LMWorker | LMWorkerPool,
+            ollama_worker : Union[LMWorker, LMWorkerPool],
             planner_endpoint : str,
             nb_env : int = 128,
             gui : bool = False,

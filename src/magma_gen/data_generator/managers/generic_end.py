@@ -35,7 +35,7 @@ class CompletionEvent:
 
 class BaseNodeEndManager(ABC):
 
-    worker : LMWorker | LMWorkerPool
+    worker : Union[LMWorker, LMWorkerPool]
     coaching_manager : Optional[CoachingManager]
     graph_manager : BaseGraphManager
     counter_manager : CounterManager
@@ -43,7 +43,7 @@ class BaseNodeEndManager(ABC):
     progress_logger : logging.Logger
     completion_events : List[CompletionEvent]
 
-    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : LMWorker | LMWorkerPool, counter_manager : CounterManager) -> None:
+    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : Union[LMWorker, LMWorkerPool], counter_manager : CounterManager) -> None:
         self.worker = ollama_worker
         self.coaching_manager = coaching_manager
         self.graph_manager = graph_manager

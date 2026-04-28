@@ -53,6 +53,7 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         {
             "defaults": {
                 "args": ["--mode", "single"],
+                "max_total_target_steps": 15,
                 "separator": "-",
                 "width": 0,
             },
@@ -66,6 +67,7 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
                     "name": "stacking",
                     "definition": "scenario.stacking",
                     "count": 1,
+                    "max_total_target_steps": 22,
                     "args": ["--nb_branch", "4"],
                 },
             ],
@@ -83,8 +85,22 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         "scenario.color_sorting",
         "scenario.stacking",
     ]
-    assert plans[0].extra_args == ["--mode", "single", "--no_randomized"]
-    assert plans[2].extra_args == ["--mode", "single", "--nb_branch", "4", "--no_randomized"]
+    assert plans[0].extra_args == [
+        "--mode",
+        "single",
+        "--max_total_target_steps",
+        "15",
+        "--no_randomized",
+    ]
+    assert plans[2].extra_args == [
+        "--mode",
+        "single",
+        "--nb_branch",
+        "4",
+        "--max_total_target_steps",
+        "22",
+        "--no_randomized",
+    ]
 
 
 def test_launch_many_loads_generation_plans_from_config_file(tmp_path) -> None:

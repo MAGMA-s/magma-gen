@@ -29,6 +29,12 @@ def _normalize_backend_instances(raw_backends: Optional[List[str]]) -> List[str]
         )
     return out
 
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return parsed
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Launch Magma Training Dual Training")
     parser.add_argument(
@@ -98,6 +104,13 @@ def parse_args():
         "--max_launch_per_stage", "-ns",
         type=int,
         help="The maximal number of trajectory per stage to launch."
+    )
+    parser.add_argument(
+        "--max_total_target_steps",
+        "--max-total-target-steps",
+        type=_positive_int,
+        default=None,
+        help="The target-step budget used by TaskGenerator when building dynamic task definitions.",
     )
     parser.add_argument(
         "--no_randomized", '-nr',
@@ -242,6 +255,7 @@ def main(args):
         runner = GenerationTaskRunner(
             task_preset=args.preset,
             task_arguments=args.extra,
+            max_total_target_steps=args.max_total_target_steps,
             config=magma_config,
             open_gui=args.gui,
             output_folder=f_path,
@@ -250,6 +264,7 @@ def main(args):
         runner = GenerationTaskRunner(
             task_definition=args.definition,
             task_arguments=args.extra,
+            max_total_target_steps=args.max_total_target_steps,
             config=magma_config,
             open_gui=args.gui,
             output_folder=f_path,

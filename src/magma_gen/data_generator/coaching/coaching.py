@@ -48,7 +48,7 @@ class CoachingManager():
     router: CoachingRouter
     active : bool
 
-    def __init__(self, ollama_worker : LMWorker | LMWorkerPool) -> None:
+    def __init__(self, ollama_worker : Union[LMWorker, LMWorkerPool]) -> None:
         self.shared_state = SharedCoachingState(ollama_worker)
         self.router = CoachingRouter()
         self.reset()

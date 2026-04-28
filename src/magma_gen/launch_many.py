@@ -83,6 +83,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "Examples:\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --mode single -bi local\n"
+            "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --max_total_target_steps 12\n"
             "  python3 -m magma_gen.launch_many --config batch_plan.json -- -c config.yaml"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -261,6 +262,15 @@ def _get_positive_int(data: Mapping[str, Any], key: str, context: str) -> int:
     return value
 
 
+def _get_optional_positive_int(data: Mapping[str, Any], key: str, context: str) -> Optional[int]:
+    if key not in data:
+        return None
+    value = data.get(key)
+    if not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{context}.{key} must be an integer greater than 0")
+    return value
+
+
 def _get_non_negative_int(data: Mapping[str, Any], key: str, default: int, context: str) -> int:
     value = data.get(key, default)
     if not isinstance(value, int) or value < 0:
@@ -284,6 +294,11 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         raise ValueError("blocks must contain at least one block")
 
     default_args = _string_list(defaults.get("args", []), "defaults.args")
+    default_max_total_target_steps = _get_optional_positive_int(
+        defaults,
+        "max_total_target_steps",
+        "defaults",
+    )
     default_start_index = _get_non_negative_int(defaults, "start_index", 1, "defaults")
     default_width = _get_non_negative_int(defaults, "width", 0, "defaults")
     default_separator = defaults.get("separator", "-")
@@ -298,13 +313,24 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         separator = block.get("separator", default_separator)
         if not isinstance(separator, str):
             raise ValueError(f"{context}.separator must be a string")
+        max_total_target_steps = _get_optional_positive_int(
+            block,
+            "max_total_target_steps",
+            context,
+        )
+        if max_total_target_steps is None:
+            max_total_target_steps = default_max_total_target_steps
+
+        args = [*default_args, *block_args]
+        if max_total_target_steps is not None:
+            args.extend(["--max_total_target_steps", str(max_total_target_steps)])
 
         parsed_blocks.append(
             BatchBlock(
                 name=_get_string(block, "name", context),
                 definition=_get_string(block, "definition", context),
                 count=_get_positive_int(block, "count", context),
-                args=[*default_args, *block_args],
+                args=args,
                 start_index=_get_non_negative_int(block, "start_index", default_start_index, context),
                 width=_get_non_negative_int(block, "width", default_width, context),
                 separator=separator,

@@ -2,6 +2,7 @@ import importlib
 import sys
 import types
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
@@ -23,7 +24,7 @@ def _make_backend(name: str) -> BackendConfig:
 class _FakeLMWorker:
     instances = []
 
-    def __init__(self, backend_config: BackendConfig, backend_name: str | None = None) -> None:
+    def __init__(self, backend_config: BackendConfig, backend_name: Optional[str] = None) -> None:
         self.backend_config = backend_config
         self.backend_name = backend_name
         self.__class__.instances.append(self)
@@ -89,6 +90,21 @@ def test_launch_cli_overrides_max_launch_per_stage(monkeypatch, _stub_magma_scen
 
     assert args.max_launch_per_stage == 3
     assert override["generate"]["max_start_per_stage"] == 3
+
+
+def test_launch_cli_accepts_task_generator_target_step_budget(monkeypatch, _stub_magma_scenarios) -> None:
+    launch_module = importlib.import_module("magma_gen.launch")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["launch.py", "out", "--definition", "scenario.task", "--max_total_target_steps", "24"],
+    )
+
+    args = launch_module.parse_args()
+    override = launch_module.build_generate_override_from_cli(args)
+
+    assert args.max_total_target_steps == 24
+    assert "generate" not in override
 
 
 def test_launch_export_cli_accepts_skip_pre_made(monkeypatch) -> None:

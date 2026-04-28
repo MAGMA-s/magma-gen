@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Union
 from queue import Queue
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ class DualNodeEndManager(BaseNodeEndManager):
     memory_pending : Dict[int, PendingMemory] # A dict containing commander node to which we are generating a memory update using Coach directly (either cleaning stage or correction)
     mem_lock = threading.Lock()
 
-    def __init__(self, graph_manager: BaseGraphManager, coaching_manager: Optional[CoachingManager], ollama_worker: LMWorker | LMWorkerPool, counter_manager: CounterManager) -> None:
+    def __init__(self, graph_manager: BaseGraphManager, coaching_manager: Optional[CoachingManager], ollama_worker: Union[LMWorker, LMWorkerPool], counter_manager: CounterManager) -> None:
         super().__init__(graph_manager, coaching_manager, ollama_worker, counter_manager)
         self.memory_pending = {}
 

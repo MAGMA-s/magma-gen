@@ -54,6 +54,7 @@ class GenerationRunner(ABC):
         config : MAGMAConfig,
         output_folder : str,
         open_gui : bool = False,
+        max_total_target_steps : Optional[int] = None,
     ) -> None:
         super().__init__()
         
@@ -69,7 +70,9 @@ class GenerationRunner(ABC):
         self.logger = logging.getLogger("RUNNER")
         self.progress_logger = logging.getLogger("PROGRESS")
 
-        self.task_generator = TaskGenerator()
+        self.task_generator = TaskGenerator(
+            max_total_target_steps=15 if max_total_target_steps is None else max_total_target_steps
+        )
 
         endpoints = [backend.endpoint for backend in config.backends.values()]
         if len(endpoints) == 1:

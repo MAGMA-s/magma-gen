@@ -51,11 +51,11 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
     NODE_ID = 1
 
     counter_manager : CounterManager
-    worker : LMWorker | LMWorkerPool
+    worker : Union[LMWorker, LMWorkerPool]
     no_more_node_availaible : int # Stock if the last periodic get from counter was empty
     logger : logging.Logger
 
-    def __init__(self, counter_manager : CounterManager, ollama_worker : LMWorker | LMWorkerPool, max_history_length : int) -> None:
+    def __init__(self, counter_manager : CounterManager, ollama_worker : Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
         self.counter_manager = counter_manager
         self.worker = ollama_worker
         self.logger = logging.getLogger("GRAPH")

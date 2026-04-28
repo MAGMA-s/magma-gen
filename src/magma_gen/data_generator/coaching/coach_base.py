@@ -4,7 +4,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from concurrent.futures import Future
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 import logging
 import json
 
@@ -16,7 +16,7 @@ from magma_core.protocol.payload import BasePayload
 from .coach_structure import CoachingRequest, TrajectoryStep
 from .coach_shared_state import SharedCoachingState, RequestFinalization
 
-CoachTarget = AgentNode | CommanderNode
+CoachTarget = Union[AgentNode, CommanderNode]
 
 
 @dataclass(frozen=True)

@@ -32,9 +32,9 @@ class SharedCoachingState:
     dispatch_condition: threading.Condition
     logger: logging.Logger
 
-    worker : LMWorker | LMWorkerPool
+    worker : Union[LMWorker, LMWorkerPool]
 
-    def __init__(self, worker : LMWorker | LMWorkerPool) -> None:
+    def __init__(self, worker : Union[LMWorker, LMWorkerPool]) -> None:
         self.waiting_answer = []
         self.waiting_trajectory = []
         self.running_requests = {}
