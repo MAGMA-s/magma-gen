@@ -1,6 +1,7 @@
 {
   "defaults": {
     "args": ["--mode", "single"],
+    "seed": 1000,
     "max_total_target_steps": 15,
     "start_index": 2,
     "width": 0,

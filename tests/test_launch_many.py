@@ -53,6 +53,7 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         {
             "defaults": {
                 "args": ["--mode", "single"],
+                "seed": 100,
                 "max_total_target_steps": 15,
                 "separator": "-",
                 "width": 0,
@@ -91,6 +92,8 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         "--max_total_target_steps",
         "15",
         "--no_randomized",
+        "--seed",
+        "100",
     ]
     assert plans[2].extra_args == [
         "--mode",
@@ -100,6 +103,8 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         "--max_total_target_steps",
         "22",
         "--no_randomized",
+        "--seed",
+        "100",
     ]
 
 
@@ -108,6 +113,7 @@ def test_launch_many_loads_generation_plans_from_config_file(tmp_path) -> None:
     config_path.write_text(
         """
         {
+          "defaults": {"seed": 200},
           "blocks": [
             {"name": "color_sorting", "definition": "scenario.color_sorting", "count": 2}
           ]
@@ -120,7 +126,10 @@ def test_launch_many_loads_generation_plans_from_config_file(tmp_path) -> None:
     plans = launch_many.build_generation_plans(args)
 
     assert [plan.folder_name for plan in plans] == ["color_sorting-1", "color_sorting-2"]
-    assert all(plan.extra_args == ["-c", "config.yaml"] for plan in plans)
+    assert [plan.extra_args for plan in plans] == [
+        ["-c", "config.yaml", "--seed", "200"],
+        ["-c", "config.yaml", "--seed", "201"],
+    ]
 
 
 def test_launch_many_continues_after_failed_generation(monkeypatch, tmp_path) -> None:
@@ -160,6 +169,7 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
     config_path.write_text(
         """
         {
+          "defaults": {"seed": 300},
           "blocks": [
             {"name": "color_sorting", "definition": "scenario.color_sorting", "count": 2},
             {"name": "stacking", "definition": "scenario.stacking", "count": 1}
@@ -183,6 +193,7 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
             str(config_path),
             "--log-dir",
             str(tmp_path),
+            "--",
             "--mode",
             "single",
         ]
@@ -195,7 +206,11 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
         "scenario.color_sorting",
         "scenario.stacking",
     ]
-    assert all(call[3] == ["--mode", "single"] for call in calls)
+    assert [call[3] for call in calls] == [
+        ["--mode", "single", "--seed", "300"],
+        ["--mode", "single", "--seed", "301"],
+        ["--mode", "single", "--seed", "300"],
+    ]
 
 
 def test_launch_many_can_stop_on_first_failure(monkeypatch, tmp_path) -> None:

@@ -55,6 +55,7 @@ class BatchBlock:
     definition: str
     count: int
     args: List[str]
+    seed: int
     start_index: int = 1
     width: int = 0
     separator: str = "-"
@@ -278,6 +279,24 @@ def _get_non_negative_int(data: Mapping[str, Any], key: str, default: int, conte
     return value
 
 
+def _get_required_non_negative_int(data: Mapping[str, Any], key: str, context: str) -> int:
+    if key not in data:
+        raise ValueError(f"{context}.{key} must be defined for deterministic launch_many batches")
+    value = data.get(key)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{context}.{key} must be an integer greater than or equal to 0")
+    return value
+
+
+def _get_optional_non_negative_int(data: Mapping[str, Any], key: str, context: str) -> Optional[int]:
+    if key not in data:
+        return None
+    value = data.get(key)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{context}.{key} must be an integer greater than or equal to 0")
+    return value
+
+
 def _get_string(data: Mapping[str, Any], key: str, context: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value:
@@ -301,6 +320,7 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
     )
     default_start_index = _get_non_negative_int(defaults, "start_index", 1, "defaults")
     default_width = _get_non_negative_int(defaults, "width", 0, "defaults")
+    default_seed = _get_required_non_negative_int(defaults, "seed", "defaults")
     default_separator = defaults.get("separator", "-")
     if not isinstance(default_separator, str):
         raise ValueError("defaults.separator must be a string")
@@ -320,6 +340,9 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         )
         if max_total_target_steps is None:
             max_total_target_steps = default_max_total_target_steps
+        seed = _get_optional_non_negative_int(block, "seed", context)
+        if seed is None:
+            seed = default_seed
 
         args = [*default_args, *block_args]
         if max_total_target_steps is not None:
@@ -331,6 +354,7 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
                 definition=_get_string(block, "definition", context),
                 count=_get_positive_int(block, "count", context),
                 args=args,
+                seed=seed,
                 start_index=_get_non_negative_int(block, "start_index", default_start_index, context),
                 width=_get_non_negative_int(block, "width", default_width, context),
                 separator=separator,
@@ -345,6 +369,7 @@ def build_plans_from_blocks(blocks: Sequence[BatchBlock], global_args: Sequence[
         for offset in range(block.count):
             run_index = len(plans) + 1
             folder_index = block.start_index + offset
+            run_seed = block.seed + offset
             plans.append(
                 GenerationPlan(
                     index=run_index,
@@ -355,7 +380,7 @@ def build_plans_from_blocks(blocks: Sequence[BatchBlock], global_args: Sequence[
                         separator=block.separator,
                     ),
                     definition=block.definition,
-                    extra_args=[*block.args, *global_args],
+                    extra_args=[*block.args, *global_args, "--seed", str(run_seed)],
                 )
             )
     return plans
