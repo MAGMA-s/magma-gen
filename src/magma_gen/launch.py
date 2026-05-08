@@ -35,6 +35,12 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be greater than 0")
     return parsed
 
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be greater than or equal to 0")
+    return parsed
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Launch Magma Training Dual Training")
     parser.add_argument(
@@ -113,6 +119,12 @@ def parse_args():
         help="The target-step budget used by TaskGenerator when building dynamic task definitions.",
     )
     parser.add_argument(
+        "--seed",
+        type=_non_negative_int,
+        default=None,
+        help="Seed used to make task creation and runtime randomization reproducible.",
+    )
+    parser.add_argument(
         "--no_randomized", '-nr',
         action="store_true",
         help="If specified it won't randomize the task."
@@ -180,6 +192,9 @@ def build_generate_override_from_cli(args) -> dict:
 
     if args.max_launch_per_stage is not None:
         generate_override["max_start_per_stage"] = args.max_launch_per_stage
+
+    if args.seed is not None:
+        generate_override["seed"] = args.seed
 
     # Boolean flags (store_true)
     # They default to False if not passed.

@@ -3,7 +3,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Dict, Optional
-import os, json, logging, time
+import os, json, logging, time, random
 from collections import defaultdict
 
 from ..data_generator.data_graph import NodeResult
@@ -59,6 +59,10 @@ class GenerationRunner(ABC):
         super().__init__()
         
         config.verify()
+        self.generation_seed = config.generate.get("seed", None)
+        if self.generation_seed is not None:
+            random.seed(self.generation_seed)
+
         dual_mode = config.generate["mode"] == "dual"
 
         if dual_mode:
@@ -122,7 +126,8 @@ class GenerationRunner(ABC):
             planner_endpoint= config.magma_planner_address,
             ollama_worker=worker,
             gui=open_gui,
-            randomized= config.generate["randomized"]
+            randomized= config.generate["randomized"],
+            random_seed=self.generation_seed,
         )
     
         self.agent_manager = AgentCLS(

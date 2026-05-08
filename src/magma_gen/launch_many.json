@@ -1,6 +1,7 @@
 {
   "defaults": {
     "args": ["--mode", "single"],
+    "seed": 1,
     "max_total_target_steps": 15,
     "start_index": 2,
     "width": 0,
@@ -8,34 +9,63 @@
   },
   "blocks": [
     {
-      "name": "coffee",
+      "name": "dis-coffee",
       "definition": "make_coffee.SimpleDefinition",
-      "count": 6,
+      "count": 15,
       "max_total_target_steps": 20  
     },
     {
-      "name": "coffee-team",
+      "name": "dis-coffee-team",
       "definition": "make_coffee.TeamDefinition",
-      "count": 6,
+      "count": 15,
       "max_total_target_steps": 20 
     },
     {
-      "name": "warehouse-simple",
-      "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 6,
-      "max_total_target_steps": 10
+      "name": "dis-delivery",
+      "definition": "delivery.EvolvingRecipeDefinition",
+      "count": 30,
+      "max_total_target_steps": 12
     },
     {
-      "name": "warehouse-category",
-      "definition": "warehouse_sorting.SortingCategoryDefinition",
-      "count": 6,
-      "max_total_target_steps": 10
-    },
-    {
-      "name": "color-sort",
+      "name": "dis-color-def",
       "definition": "color_sorting.SortingDefinition",
-      "count": 5,
+      "count": 25,
       "max_total_target_steps": 20
+    },
+    {
+      "name": "dis-color-clean",
+      "preset": "color_sorting.CleanTablePreset",
+      "count": 5
+    },
+    {
+      "name": "dis-laundry",
+      "definition": "laundry.MainDefinition",
+      "count": 30,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "dis-buttons",
+      "definition": "press_button.PressButtonDefinition",
+      "count": 30,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "dis-ws-simple",
+      "definition": "warehouse_sorting.SimpleSortingDefinition",
+      "count": 7,
+      "max_total_target_steps": 12
+    },
+    {
+      "name": "dis-ws-forbid",
+      "definition": "warehouse_sorting.SimpleSortingDefinition",
+      "count": 8,
+      "max_total_target_steps": 12
+    },
+    {
+      "name": "dis-ws-category",
+      "definition": "warehouse_sorting.SortingCategoryDefinition",
+      "count": 15,
+      "max_total_target_steps": 12
     }
   ]
 }

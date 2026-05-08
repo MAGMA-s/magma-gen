@@ -45,16 +45,19 @@ class GenerationResult:
 class GenerationPlan:
     index: int
     folder_name: str
-    definition: str
+    target: str
+    target_type: str
     extra_args: List[str]
 
 
 @dataclass
 class BatchBlock:
     name: str
-    definition: str
+    target: str
+    target_type: str
     count: int
     args: List[str]
+    seed: int
     start_index: int = 1
     width: int = 0
     separator: str = "-"
@@ -82,6 +85,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         epilog=(
             "Examples:\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5\n"
+            "  python3 -m magma_gen.launch_many run -p scenario.preset -x 5\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --mode single -bi local\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --max_total_target_steps 12\n"
             "  python3 -m magma_gen.launch_many --config batch_plan.json -- -c config.yaml"
@@ -99,7 +103,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--batch-config",
         type=Path,
         default=None,
-        help="JSON batch plan containing blocks with name, definition and count.",
+        help="JSON batch plan containing blocks with name, count, and either definition or preset.",
     )
     parser.add_argument(
         "--count",
@@ -108,12 +112,20 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=None,
         help="Number of generations to launch.",
     )
-    parser.add_argument(
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument(
         "--definition",
         "-d",
         type=str,
         default=None,
         help="Task definition passed to magma_gen.launch.",
+    )
+    target_group.add_argument(
+        "--preset",
+        "-p",
+        type=str,
+        default=None,
+        help="Task preset passed to magma_gen.launch.",
     )
     parser.add_argument(
         "--start-index",
@@ -153,8 +165,13 @@ def _split_explicit_launch_args(argv: Sequence[str]) -> tuple[List[str], List[st
 
 def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.config is not None:
-        if args.folder_prefix is not None or args.count is not None or args.definition is not None:
-            parser.error("--config cannot be combined with folder_prefix, --count or --definition")
+        if (
+            args.folder_prefix is not None
+            or args.count is not None
+            or args.definition is not None
+            or args.preset is not None
+        ):
+            parser.error("--config cannot be combined with folder_prefix, --count, --definition or --preset")
         return
 
     missing = []
@@ -162,8 +179,8 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         missing.append("folder_prefix")
     if args.count is None:
         missing.append("--count/-x")
-    if args.definition is None:
-        missing.append("--definition/-d")
+    if args.definition is None and args.preset is None:
+        missing.append("--definition/-d or --preset/-p")
     if missing:
         parser.error("missing required argument(s): " + ", ".join(missing))
 
@@ -173,14 +190,26 @@ def build_folder_name(prefix: str, index: int, width: int, separator: str = "_")
     return f"{prefix}{separator}{suffix}"
 
 
-def build_launch_command(folder_name: str, definition: str, extra_args: Iterable[str]) -> List[str]:
+def build_launch_command(
+    folder_name: str,
+    target: str,
+    extra_args: Iterable[str],
+    target_type: str = "definition",
+) -> List[str]:
+    if target_type == "definition":
+        target_flag = "-d"
+    elif target_type == "preset":
+        target_flag = "-p"
+    else:
+        raise ValueError(f"Unsupported launch target type: {target_type}")
+
     return [
         sys.executable,
         "-m",
         "magma_gen.launch",
         folder_name,
-        "-d",
-        definition,
+        target_flag,
+        target,
         *extra_args,
     ]
 
@@ -278,11 +307,40 @@ def _get_non_negative_int(data: Mapping[str, Any], key: str, default: int, conte
     return value
 
 
+def _get_required_non_negative_int(data: Mapping[str, Any], key: str, context: str) -> int:
+    if key not in data:
+        raise ValueError(f"{context}.{key} must be defined for deterministic launch_many batches")
+    value = data.get(key)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{context}.{key} must be an integer greater than or equal to 0")
+    return value
+
+
+def _get_optional_non_negative_int(data: Mapping[str, Any], key: str, context: str) -> Optional[int]:
+    if key not in data:
+        return None
+    value = data.get(key)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{context}.{key} must be an integer greater than or equal to 0")
+    return value
+
+
 def _get_string(data: Mapping[str, Any], key: str, context: str) -> str:
     value = data.get(key)
     if not isinstance(value, str) or not value:
         raise ValueError(f"{context}.{key} must be a non-empty string")
     return value
+
+
+def _get_launch_target(data: Mapping[str, Any], context: str) -> tuple[str, str]:
+    has_definition = "definition" in data
+    has_preset = "preset" in data
+    if has_definition == has_preset:
+        raise ValueError(f"{context} must define exactly one of definition or preset")
+
+    if has_definition:
+        return _get_string(data, "definition", context), "definition"
+    return _get_string(data, "preset", context), "preset"
 
 
 def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
@@ -301,6 +359,7 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
     )
     default_start_index = _get_non_negative_int(defaults, "start_index", 1, "defaults")
     default_width = _get_non_negative_int(defaults, "width", 0, "defaults")
+    default_seed = _get_required_non_negative_int(defaults, "seed", "defaults")
     default_separator = defaults.get("separator", "-")
     if not isinstance(default_separator, str):
         raise ValueError("defaults.separator must be a string")
@@ -320,6 +379,10 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         )
         if max_total_target_steps is None:
             max_total_target_steps = default_max_total_target_steps
+        seed = _get_optional_non_negative_int(block, "seed", context)
+        if seed is None:
+            seed = default_seed
+        target, target_type = _get_launch_target(block, context)
 
         args = [*default_args, *block_args]
         if max_total_target_steps is not None:
@@ -328,9 +391,11 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         parsed_blocks.append(
             BatchBlock(
                 name=_get_string(block, "name", context),
-                definition=_get_string(block, "definition", context),
+                target=target,
+                target_type=target_type,
                 count=_get_positive_int(block, "count", context),
                 args=args,
+                seed=seed,
                 start_index=_get_non_negative_int(block, "start_index", default_start_index, context),
                 width=_get_non_negative_int(block, "width", default_width, context),
                 separator=separator,
@@ -345,6 +410,7 @@ def build_plans_from_blocks(blocks: Sequence[BatchBlock], global_args: Sequence[
         for offset in range(block.count):
             run_index = len(plans) + 1
             folder_index = block.start_index + offset
+            run_seed = block.seed + offset
             plans.append(
                 GenerationPlan(
                     index=run_index,
@@ -354,8 +420,9 @@ def build_plans_from_blocks(blocks: Sequence[BatchBlock], global_args: Sequence[
                         block.width,
                         separator=block.separator,
                     ),
-                    definition=block.definition,
-                    extra_args=[*block.args, *global_args],
+                    target=block.target,
+                    target_type=block.target_type,
+                    extra_args=[*block.args, *global_args, "--seed", str(run_seed)],
                 )
             )
     return plans
@@ -370,7 +437,8 @@ def build_single_batch_plans(args: argparse.Namespace) -> List[GenerationPlan]:
                 args.start_index + offset,
                 args.width,
             ),
-            definition=args.definition,
+            target=args.definition if args.definition is not None else args.preset,
+            target_type="definition" if args.definition is not None else "preset",
             extra_args=list(args.launch_args),
         )
         for offset in range(args.count)
@@ -389,11 +457,12 @@ def build_generation_plans(args: argparse.Namespace) -> List[GenerationPlan]:
 def run_generation(
     index: int,
     folder_name: str,
-    definition: str,
+    target: str,
+    target_type: str,
     extra_args: Sequence[str],
     log_dir: Path,
 ) -> GenerationResult:
-    command = build_launch_command(folder_name, definition, extra_args)
+    command = build_launch_command(folder_name, target, extra_args, target_type=target_type)
     started_at = datetime.now()
     log_path = log_dir / f"{folder_name}.log"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -489,7 +558,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(f"[BATCH] Starting {len(plans)} generation(s)")
     if args.config is None:
-        print(f"[BATCH] Definition: {args.definition}")
+        target_type = "definition" if args.definition is not None else "preset"
+        target = args.definition if args.definition is not None else args.preset
+        print(f"[BATCH] {target_type.capitalize()}: {target}")
     else:
         print(f"[BATCH] Config: {args.config}")
     print(f"[BATCH] Logs directory: {log_dir}")
@@ -499,7 +570,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             result = run_generation(
                 plan.index,
                 plan.folder_name,
-                plan.definition,
+                plan.target,
+                plan.target_type,
                 plan.extra_args,
                 log_dir,
             )
