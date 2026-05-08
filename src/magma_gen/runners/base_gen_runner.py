@@ -105,8 +105,10 @@ class GenerationRunner(ABC):
             max_history_length=config.generate["history_length"]
         )
         if config.generate["coaching"]:
+            self.progress_logger.info("Starting Coaching Manager")
             self.coaching_manager = CoachingManager(ollama_worker=worker)
         else:
+            self.progress_logger.info("Coaching Deactivated")
             self.coaching_manager = None
 
         self.node_end_manager = EndCLS(
