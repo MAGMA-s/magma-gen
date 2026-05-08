@@ -40,12 +40,39 @@ def test_launch_many_parses_known_args_and_forwards_launch_args() -> None:
     assert args.launch_args == ["--mode", "single", "-bi", "backend_a"]
 
 
+def test_launch_many_parses_preset_args() -> None:
+    args = launch_many.parse_args(
+        [
+            "batch",
+            "-p",
+            "scenario.preset",
+            "-x",
+            "2",
+            "--mode",
+            "single",
+        ]
+    )
+
+    assert args.folder_prefix == "batch"
+    assert args.preset == "scenario.preset"
+    assert args.definition is None
+    assert args.count == 2
+    assert args.launch_args == ["--mode", "single"]
+
+
 def test_launch_many_builds_numbered_folder_names_and_commands() -> None:
     folder_name = launch_many.build_folder_name("batch", 7, 4)
     command = launch_many.build_launch_command(folder_name, "scenario.definition", ["--mode", "single"])
+    preset_command = launch_many.build_launch_command(
+        folder_name,
+        "scenario.preset",
+        ["--mode", "single"],
+        target_type="preset",
+    )
 
     assert folder_name == "batch_0007"
     assert command[-5:] == ["batch_0007", "-d", "scenario.definition", "--mode", "single"]
+    assert preset_command[-5:] == ["batch_0007", "-p", "scenario.preset", "--mode", "single"]
 
 
 def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None:
@@ -66,7 +93,7 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
                 },
                 {
                     "name": "stacking",
-                    "definition": "scenario.stacking",
+                    "preset": "scenario.stacking_preset",
                     "count": 1,
                     "max_total_target_steps": 22,
                     "args": ["--nb_branch", "4"],
@@ -81,10 +108,15 @@ def test_launch_many_parses_config_blocks_with_defaults_and_block_args() -> None
         "color_sorting-2",
         "stacking-1",
     ]
-    assert [plan.definition for plan in plans] == [
+    assert [plan.target for plan in plans] == [
         "scenario.color_sorting",
         "scenario.color_sorting",
-        "scenario.stacking",
+        "scenario.stacking_preset",
+    ]
+    assert [plan.target_type for plan in plans] == [
+        "definition",
+        "definition",
+        "preset",
     ]
     assert plans[0].extra_args == [
         "--mode",
@@ -135,8 +167,8 @@ def test_launch_many_loads_generation_plans_from_config_file(tmp_path) -> None:
 def test_launch_many_continues_after_failed_generation(monkeypatch, tmp_path) -> None:
     calls = []
 
-    def fake_run_generation(index, folder_name, definition, extra_args, log_dir):
-        calls.append((index, folder_name, definition, extra_args, log_dir))
+    def fake_run_generation(index, folder_name, target, target_type, extra_args, log_dir):
+        calls.append((index, folder_name, target, target_type, extra_args, log_dir))
         if index == 2:
             return _result(index, folder_name, 1)
         return _result(index, folder_name, 0)
@@ -160,7 +192,8 @@ def test_launch_many_continues_after_failed_generation(monkeypatch, tmp_path) ->
     assert exit_code == 1
     assert [call[1] for call in calls] == ["batch_001", "batch_002", "batch_003"]
     assert all(call[2] == "scenario.definition" for call in calls)
-    assert all(call[3] == ["--mode", "single"] for call in calls)
+    assert all(call[3] == "definition" for call in calls)
+    assert all(call[4] == ["--mode", "single"] for call in calls)
 
 
 def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, tmp_path) -> None:
@@ -172,15 +205,15 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
           "defaults": {"seed": 300},
           "blocks": [
             {"name": "color_sorting", "definition": "scenario.color_sorting", "count": 2},
-            {"name": "stacking", "definition": "scenario.stacking", "count": 1}
+            {"name": "stacking", "preset": "scenario.stacking_preset", "count": 1}
           ]
         }
         """,
         encoding="utf-8",
     )
 
-    def fake_run_generation(index, folder_name, definition, extra_args, log_dir):
-        calls.append((index, folder_name, definition, extra_args, log_dir))
+    def fake_run_generation(index, folder_name, target, target_type, extra_args, log_dir):
+        calls.append((index, folder_name, target, target_type, extra_args, log_dir))
         if index == 2:
             return _result(index, folder_name, 1)
         return _result(index, folder_name, 0)
@@ -204,9 +237,14 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
     assert [call[2] for call in calls] == [
         "scenario.color_sorting",
         "scenario.color_sorting",
-        "scenario.stacking",
+        "scenario.stacking_preset",
     ]
     assert [call[3] for call in calls] == [
+        "definition",
+        "definition",
+        "preset",
+    ]
+    assert [call[4] for call in calls] == [
         ["--mode", "single", "--seed", "300"],
         ["--mode", "single", "--seed", "301"],
         ["--mode", "single", "--seed", "300"],
@@ -216,7 +254,7 @@ def test_launch_many_continues_after_failed_generation_from_config(monkeypatch, 
 def test_launch_many_can_stop_on_first_failure(monkeypatch, tmp_path) -> None:
     calls = []
 
-    def fake_run_generation(index, folder_name, definition, extra_args, log_dir):
+    def fake_run_generation(index, folder_name, target, target_type, extra_args, log_dir):
         calls.append(folder_name)
         return _result(index, folder_name, 1)
 
