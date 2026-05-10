@@ -1628,6 +1628,13 @@ def test_generic_end_classifies_all_terminal_events() -> None:
             CoachingTerminalEvent.NO_ACTION,
             None,
         ),
+        (
+            {},
+            StageSuccess.ONGOING,
+            StageState.EXCEEDED_OPTIMAL,
+            CoachingTerminalEvent.NO_ACTION,
+            None,
+        ),
     ]
 
     recorded_events = []
@@ -1662,5 +1669,6 @@ def test_generic_end_classifies_all_terminal_events() -> None:
         CoachingTerminalEvent.FINISH_SUBOPTIMAL,
         CoachingTerminalEvent.FAILURE,
         CoachingTerminalEvent.EXCEEDED,
+        CoachingTerminalEvent.NO_ACTION,
         CoachingTerminalEvent.NO_ACTION,
     ]

@@ -392,26 +392,8 @@ class BaseNodeEndManager(ABC):
 
         ########### ONGOING (Stage not done) ###########
         else : #step is ongoing
-            
-            # 1 - Verify if exceeded
-            if status.stage_state == StageState.EXCEEDED or status.stage_state == StageState.EXCEEDED_OPTIMAL:
-                #no success and step exceed
-                queued_coaching_requests = self._try_enqueue_terminal_coaching(
-                    commander_node,
-                    CoachingTerminalEvent.EXCEEDED,
-                    status.stage_id,
-                    status_dict,
-                    status.error_descriptions,
-                )
-                commander_node.mark_as_error()
-                self._record_completion_route(
-                    node_id=node_id,
-                    stage_id=status.stage_id,
-                    route="exceeded->coaching" if queued_coaching_requests > 0 else "exceeded",
-                )
-                return True
-            
-            # 2 - If not exceeded, We verify if the node had an action.
+            # 1 - First classify explicit terminal causes. Exceeded is only a
+            # fallback once we know the model did try an action.
             action = commander_node.get_data()['action']
             if action == {}: #No tool called - need for user answer
                 task_scenario = commander_node.get_situation().user_scenario
@@ -451,6 +433,24 @@ class BaseNodeEndManager(ABC):
                     node_id=node_id,
                     stage_id=status.stage_id,
                     route="empty-action->coaching" if queued_coaching_requests > 0 else "empty-action",
+                )
+                return True
+                
+            # 2 - Verify if exceeded
+            if status.stage_state == StageState.EXCEEDED or status.stage_state == StageState.EXCEEDED_OPTIMAL:
+                #no success and step exceed
+                queued_coaching_requests = self._try_enqueue_terminal_coaching(
+                    commander_node,
+                    CoachingTerminalEvent.EXCEEDED,
+                    status.stage_id,
+                    status_dict,
+                    status.error_descriptions,
+                )
+                commander_node.mark_as_error()
+                self._record_completion_route(
+                    node_id=node_id,
+                    stage_id=status.stage_id,
+                    route="exceeded->coaching" if queued_coaching_requests > 0 else "exceeded",
                 )
                 return True
                 
