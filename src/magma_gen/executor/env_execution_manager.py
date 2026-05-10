@@ -137,6 +137,7 @@ class EnvExecutionManager:
             env_state : Dict,
             must_be_soft_reset : List[bool],
             robot_names: Optional[List[str]] = None,
+            no_reset_entities: Optional[List[List[str]]] = None,
         ):
         """
         Allow to delete from current env the env at given id and to save their env_state.
@@ -145,6 +146,8 @@ class EnvExecutionManager:
         """
         if len(env_ids) != len(must_be_soft_reset):
             raise RuntimeError("env_ids and must_be_soft_reset has not same length")
+        if no_reset_entities is not None and len(env_ids) != len(no_reset_entities):
+            raise RuntimeError("env_ids and no_reset_entities has not same length")
         
         for i in range(len(env_ids)):
             env_id = env_ids[i]
@@ -155,6 +158,7 @@ class EnvExecutionManager:
 
             cleaned_env_state = extract_env_state_val(env_state, env_id)
             if must_be_soft_reset[i]: #Resetting the env to the state before tools execution, but keeping the articulation as it is.
+                post_failure_state = cleaned_env_state
                 articulation = cleaned_env_state.get('articulations', None)
                 cleaned_env_state = self.saved_env_data[tool_infos.source_id].env_state.copy()
                 if articulation is not None:
@@ -163,6 +167,12 @@ class EnvExecutionManager:
                         articulation,
                         [] if robot_names is None else robot_names,
                     )
+                preserved_entities = [] if no_reset_entities is None else no_reset_entities[i]
+                self._preserve_entities_after_soft_reset(
+                    cleaned_env_state,
+                    post_failure_state,
+                    preserved_entities,
+                )
                 
             self.saved_env_data[tool_infos.node_id] = SavedEnvData(
                 env_state=cleaned_env_state,
@@ -174,6 +184,27 @@ class EnvExecutionManager:
             )
 
             self.free_indices[env_id] = True
+
+    def _preserve_entities_after_soft_reset(
+            self,
+            base_state: Dict,
+            source_state: Dict,
+            entity_names: List[str],
+        ) -> None:
+        if not entity_names:
+            return
+
+        for section_name in ("actors", "articulations"):
+            base_section = base_state.get(section_name, None)
+            source_section = source_state.get(section_name, None)
+            if not isinstance(base_section, dict) or not isinstance(source_section, dict):
+                continue
+            base_section = base_section.copy()
+            base_state[section_name] = base_section
+
+            for entity_name in entity_names:
+                if entity_name in base_section and entity_name in source_section:
+                    base_section[entity_name] = source_section[entity_name]
 
     def forget_saved_infos(self, ids : List[int]):
         for id in ids:
