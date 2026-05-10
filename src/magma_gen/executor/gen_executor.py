@@ -196,6 +196,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
         
         env_to_remove = []
         soft_reset = [] # Soft reset allows to reset the env only after a failure of the verifier.
+        no_reset_entities = []
         env_state_dict : Dict = {}
 
         # Grouping env per current step
@@ -232,6 +233,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                         error_state=env_infos.error_state,
                     )
                     out[env_infos.node_id] = ts
+                    no_reset_entities.append([])
                     self._log_executor_end(
                         env_infos.node_id,
                         env_id,
@@ -277,6 +279,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                             tool_status.stage_success = StageSuccess.FAILED
                         env_to_remove.append(env_id)
                         soft_reset.append(tool_status.all_error_flags_are(ToolErrorFlag.PLANNER_ERROR))
+                        no_reset_entities.append(self._extract_no_reset_entities(env_infos))
                         out[env_infos.node_id] = tool_status
                         self._log_executor_end(
                             env_infos.node_id,
@@ -304,6 +307,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     )
                     env_to_remove.append(env_id)
                     soft_reset.append(False)
+                    no_reset_entities.append([])
                     out[env_infos.node_id] = tool_status
                     self._log_executor_end(
                         env_infos.node_id,
@@ -372,6 +376,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
 
                 env_to_remove.append(env_id)
                 soft_reset.append(tool_status.all_error_flags_are(ToolErrorFlag.PLANNER_ERROR))
+                no_reset_entities.append(self._extract_no_reset_entities(env_infos))
                 out[env_infos.node_id] = tool_status
                 self._log_executor_end(
                     env_infos.node_id,
@@ -396,9 +401,23 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 env_state_dict,
                 soft_reset,
                 robot_names=self.trajectory_converter.agents_name,
+                no_reset_entities=no_reset_entities,
             )
 
         return self.randomizer.traduce_end_gen(out) if self.randomized else out
+
+    def _extract_no_reset_entities(self, env_infos: ToolInfos) -> List[str]:
+        out: List[str] = []
+        for context in env_infos.get_result_contexts():
+            values = context.get("no_reset", context.get("no_result", []))
+            if isinstance(values, str):
+                values = [values]
+            if not isinstance(values, (list, tuple, set)):
+                continue
+            for value in values:
+                if isinstance(value, str) and value not in out:
+                    out.append(value)
+        return out
 
 
     ################ private function
