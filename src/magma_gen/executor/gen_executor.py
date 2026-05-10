@@ -465,6 +465,24 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                     )
                     continue
 
+            if "{" in tool_infos.answer.say or "<" in tool_infos.answer.say:
+                out[tool_infos.node_id] = ToolStatus(
+                    result=[False],
+                    error_flags=[ToolErrorFlag.NONE],
+                    error_descriptions=[""],
+                    stage_id= tool_infos.current_task_stage,
+                    stage_success = StageSuccess.FAILED
+                )
+                self._log_executor_end(
+                    tool_infos.node_id,
+                    None,
+                    tool_infos.current_agent_step,
+                    out[tool_infos.node_id],
+                    origin="bad_say_format",
+                )
+                continue
+
+
             # we need to ask the ollama worker for a verification
             rule = self.task_ref.get_stage_rule(tool_infos.current_task_stage)
             if not rule:

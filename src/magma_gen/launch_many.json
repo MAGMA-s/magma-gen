@@ -9,62 +9,45 @@
   },
   "blocks": [
     {
-      "name": "dis-coffee",
+      "name": "m1-coffee",
       "definition": "make_coffee.SimpleDefinition",
-      "count": 15,
+      "count": 2,
       "max_total_target_steps": 20  
     },
     {
-      "name": "dis-coffee-team",
-      "definition": "make_coffee.TeamDefinition",
-      "count": 15,
-      "max_total_target_steps": 20 
-    },
-    {
-      "name": "dis-delivery",
+      "name": "m1-delivery",
       "definition": "delivery.EvolvingRecipeDefinition",
-      "count": 30,
+      "count": 2,
       "max_total_target_steps": 12
     },
     {
-      "name": "dis-color-def",
+      "name": "m1-color-def",
       "definition": "color_sorting.SortingDefinition",
-      "count": 25,
+      "count": 2,
       "max_total_target_steps": 20
     },
     {
-      "name": "dis-color-clean",
-      "preset": "color_sorting.CleanTablePreset",
-      "count": 5
-    },
-    {
-      "name": "dis-laundry",
+      "name": "m1-laundry",
       "definition": "laundry.MainDefinition",
-      "count": 30,
+      "count": 2,
       "max_total_target_steps": 20
     },
     {
-      "name": "dis-buttons",
+      "name": "m1-buttons",
       "definition": "press_button.PressButtonDefinition",
-      "count": 30,
+      "count": 2,
       "max_total_target_steps": 20
     },
     {
-      "name": "dis-ws-simple",
+      "name": "m1-ws-simple",
       "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 7,
+      "count": 1,
       "max_total_target_steps": 12
     },
     {
-      "name": "dis-ws-forbid",
-      "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 8,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "dis-ws-category",
+      "name": "m1-ws-category",
       "definition": "warehouse_sorting.SortingCategoryDefinition",
-      "count": 15,
+      "count": 1,
       "max_total_target_steps": 12
     }
   ]
