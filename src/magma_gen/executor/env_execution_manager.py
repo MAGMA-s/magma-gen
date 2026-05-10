@@ -138,6 +138,7 @@ class EnvExecutionManager:
             must_be_soft_reset : List[bool],
             robot_names: Optional[List[str]] = None,
             no_reset_entities: Optional[List[List[str]]] = None,
+            preserve_robot_articulation: bool = True,
         ):
         """
         Allow to delete from current env the env at given id and to save their env_state.
@@ -161,7 +162,7 @@ class EnvExecutionManager:
                 post_failure_state = cleaned_env_state
                 articulation = cleaned_env_state.get('articulations', None)
                 cleaned_env_state = self.saved_env_data[tool_infos.source_id].env_state.copy()
-                if articulation is not None:
+                if preserve_robot_articulation and articulation is not None:
                     cleaned_env_state['articulations'], _ = merge_robot_articulations(
                         cleaned_env_state.get('articulations', {}),
                         articulation,

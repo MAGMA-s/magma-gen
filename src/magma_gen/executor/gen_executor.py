@@ -402,6 +402,7 @@ class ToolsGenExecutor(ToolsBaseExecutor):
                 soft_reset,
                 robot_names=self.trajectory_converter.agents_name,
                 no_reset_entities=no_reset_entities,
+                preserve_robot_articulation=False,
             )
 
         return self.randomizer.traduce_end_gen(out) if self.randomized else out
