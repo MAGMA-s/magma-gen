@@ -33,11 +33,13 @@ class FailureCoaching(BaseCoach):
     """
 
     current_payload: Optional[Any]
+    current_memory: Optional[List[str]]
     fixed_node: Optional[CoachTarget]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
+        self.current_memory = None
         self.fixed_node = None
         self.logger = logging.getLogger("COACHING.FAILURE")
 
@@ -63,23 +65,19 @@ class FailureCoaching(BaseCoach):
             context.goal_description,
             request.error_descriptions,
         )
+        payload_memory = self._get_payload_memory(request, context)
         self._set_request(request)
+        self.current_memory = payload_memory
 
         if request.focus == RepairFocus.TEXT_ONLY_REWRITE:
             target_step = self._find_running_step(request, request.target_node.get_id())
             if target_step is None:
                 raise RuntimeError("Unable to recover target step for text-only coaching")
-            text_only_memory = target_step.memory
-            if isinstance(request.target_node, AgentNode):
-                text_only_memory = self._get_text_constraints_before_stage(
-                    request.stage_id,
-                    context.stages_description,
-                )
             payload = FailureTextOnlyFixPayload(
                 stage_description=stage_description,
                 model_answer=request.target_node.get_data(),
                 user_instruction=target_step.query,
-                memory=text_only_memory,
+                memory=payload_memory,
                 id=0,
             )
             self.fixed_node = request.target_node
@@ -87,10 +85,6 @@ class FailureCoaching(BaseCoach):
             return True
 
         if request.focus == RepairFocus.ANSWER_DIVERGENCE:
-            text_only_memory = self._get_text_constraints_before_stage(
-                request.stage_id,
-                context.stages_description,
-            )
             diagnosable_steps = self._get_diagnosable_steps(request)
             if len(diagnosable_steps) <= 1:
                 target_step = diagnosable_steps[-1]
@@ -102,7 +96,7 @@ class FailureCoaching(BaseCoach):
                     tools=context.tools,
                     original_query=request.steps[0].query,
                     current_query=target_step.query,
-                    current_memory=text_only_memory,
+                    current_memory=payload_memory,
                     model_answer=target_step.node.get_data(),
                     id=0,
                 )
@@ -113,7 +107,7 @@ class FailureCoaching(BaseCoach):
             payload = FailureTextOnlyAnswerDiagnosticPayload(
                 stage_description=stage_description,
                 original_instruction=request.steps[0].query,
-                original_memory=text_only_memory,
+                original_memory=payload_memory,
                 trajectory=self._build_action_trajectory(request, include_say = True),
                 tools=context.tools,
                 id=0,
@@ -134,7 +128,7 @@ class FailureCoaching(BaseCoach):
                     request,
                     request.target_node.get_id(),
                 ),
-                memory=target_step.memory,
+                memory=payload_memory,
                 tools=context.tools,
                 model_answer=request.target_node.get_data(),
                 id=0,
@@ -151,7 +145,7 @@ class FailureCoaching(BaseCoach):
         payload = FailureDiagnosticPayload(
             task_description=stage_description,
             original_instruction=request.steps[0].query,
-            original_memory=request.steps[0].memory,
+            original_memory=payload_memory,
             trajectory=self._build_action_trajectory(request),
             dual_mode=False,
             id=0,
@@ -203,7 +197,7 @@ class FailureCoaching(BaseCoach):
             old_messages=list_messages,
             original_query=request.steps[0].query,
             current_query=target_step.query,
-            current_memory=target_step.memory,
+            current_memory=self.current_memory if self.current_memory is not None else target_step.memory,
             model_answer=target_step.node.get_data(),
             dual_mode=False,
             id=0,

@@ -11,6 +11,7 @@ from magma_core.protocol.payload.sub_optimal_coaching import (
     SubOptimalDiagnosticPayload,
     SubOptimalFixPayload,
 )
+from magma_core.protocol.payload.coaching_common import format_memory
 from magma_gen.data_generator.data_graph.single_agent_node import AgentNode
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode
 from magma_gen.data_generator.data_graph import NodeInjection, ReinjectionAnchor
@@ -25,6 +26,7 @@ class SuboptimalCoaching(BaseCoach):
         super().__init__(shared_state)
         self.logger = logging.getLogger("COACHING.SUBOPTIMAL")
         self.fixed_node: Optional[CoachTarget] = None
+        self.current_memory: Optional[List[str]] = None
 
     def build_payload(
         self,
@@ -40,11 +42,13 @@ class SuboptimalCoaching(BaseCoach):
             context.goal_description,
             request.error_descriptions,
         )
+        payload_memory = self._get_payload_memory(request, context)
+        self.current_memory = payload_memory
 
         payload = SubOptimalDiagnosticPayload(
             task_description=description,
             stage_instruction=request.steps[0].query,
-            stage_memory=request.steps[0].memory,
+            stage_memory=payload_memory,
             trajectory=self._build_action_trajectory(request),
             dual_mode=isinstance(request.terminal_node, CommanderNode),
             id=0
@@ -84,7 +88,7 @@ class SuboptimalCoaching(BaseCoach):
                 if error_type == "MEMORY":
                     raise RuntimeError("Trying to optimize memory in a Single Agent Node")
                 node = target_step.node
-                situation_mem = str(request.steps[0].memory)
+                situation_mem = format_memory(self.current_memory or [])
             else:
                 raise NotImplementedError("Dual AGent is not supported anymore for CORL")
                 # if error_type == "MEMORY":

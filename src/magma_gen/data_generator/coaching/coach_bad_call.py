@@ -53,7 +53,7 @@ class BadCallCoaching(BaseCoach):
             context.goal_description,
             request.error_descriptions,
         )
-        set_of_constraints = self._get_text_constraints_before_stage(request.stage_id, context.stages_description)
+        set_of_constraints = self._get_payload_memory(request, context)
         payload = BadCallDiagnosticPayload(
             stage_description=stage_description,
             model_answer=request.target_node.get_data(),

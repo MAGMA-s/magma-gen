@@ -37,10 +37,11 @@ class FormatCoaching(BaseCoach):
             "Format coaching expects an agent or commander target",
         )
         situation = target_node.get_situation()
+        payload_memory = self._get_payload_memory(request, context)
         payload = FormatFixPayload(
             stage_description=context.goal_description,
             user_instruction=situation.instruction.get_content(),
-            memory=situation.memory,
+            memory=payload_memory,
             tools=context.tools,
             attributes=situation.attributes,
             invalid_answer=request.invalid_answer,

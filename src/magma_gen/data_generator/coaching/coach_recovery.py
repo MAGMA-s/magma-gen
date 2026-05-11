@@ -22,12 +22,14 @@ from .coach_structure import CoachingRequest, CoachingTerminalEvent, RepairFocus
 
 class RecoveryCoaching(BaseCoach):
     current_payload: Optional[Any]
+    current_memory: Optional[List[str]]
     fixed_node: Optional[CoachTarget]
     recovery_status_dict: Optional[Dict[str, Any]]
 
     def __init__(self, shared_state: SharedCoachingState) -> None:
         super().__init__(shared_state)
         self.current_payload = None
+        self.current_memory = None
         self.fixed_node = None
         self.recovery_status_dict = None
         self.logger = logging.getLogger("COACHING.RECOVERY")
@@ -66,12 +68,13 @@ class RecoveryCoaching(BaseCoach):
         if self.current_payload is not None:
             raise RuntimeError("Trying to set a new recovery payload while one is still active")
         self._set_request(request)
+        self.current_memory = self._get_payload_memory(request, context)
 
         if request.focus == RepairFocus.INJECTION_DIVERGENCE:
             payload = RecoveryDiagnosticPayload(
                 task_description=stage_description,
                 instruction=request.steps[0].query,
-                memory=request.steps[0].memory,
+                memory=self.current_memory,
                 trajectory=self._build_action_trajectory(request),
                 id=0,
             )
@@ -155,7 +158,7 @@ class RecoveryCoaching(BaseCoach):
         target_step = self._find_running_step(request, fixed_node.get_id())
         if target_step is None:
             raise RuntimeError("Unable to recover the selected target step for recovery correction")
-        return target_step.memory
+        return self.current_memory if self.current_memory is not None else target_step.memory
 
     def _build_target_answer(
         self,
