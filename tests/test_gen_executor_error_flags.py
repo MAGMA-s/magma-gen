@@ -105,7 +105,9 @@ class _FakeTaskRef:
         return 2
 
     def get_init_situation(self, stage_id: int):
-        return object()
+        return SimpleNamespace(
+            instruction=SimpleNamespace(get_content=lambda: f"stage {stage_id} question")
+        )
 
     def get_stage_rule(self, stage_id: int):
         return "answer must be correct"
@@ -255,6 +257,7 @@ def test_check_empty_tool_tool_assisted_text_stage_still_uses_judge() -> None:
 
     assert out == {}
     assert len(submissions) == 1
+    assert submissions[0][0].to_dict()["question"] == "stage 0 question"
     assert 12 in executor.tool_in_verif
 
 
@@ -374,6 +377,7 @@ def test_judge_done_logs_precise_parse_failure_and_retries() -> None:
     executor._judge_done(future)
 
     assert len(submissions) == 1
+    assert submissions[0][0].to_dict()["question"] == "stage 0 question"
     assert len(warnings) == 1
     assert "cause=ValueError: invalid JSON response" in warnings[0]
     assert "raw_response=I cannot decide" in warnings[0]
