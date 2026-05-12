@@ -507,9 +507,16 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             rule = self.task_ref.get_stage_rule(tool_infos.current_task_stage)
             if not rule:
                 raise RuntimeError(f"Empty rule whereas the stage is a textonly in {self.task_ref.name} for id {tool_infos.current_task_stage}")
+            question = self.task_ref.get_init_situation(tool_infos.current_task_stage).instruction.get_content()
             if self.randomized:
                 rule = self.randomizer.traduce_attributes_to_llm(rule)
-            payload = JudgePayload(rule=rule, model_answer=tool_infos.answer.say, id=tool_infos.node_id)
+                question = self.randomizer.traduce_attributes_to_llm(question)
+            payload = JudgePayload(
+                rule=rule,
+                model_answer=tool_infos.answer.say,
+                id=tool_infos.node_id,
+                question=question,
+            )
             with self.verif_lock:
                 self.tool_in_verif[tool_infos.node_id] = (tool_infos, 0)
             self.worker.submit(payload, callback=self._judge_done)
@@ -589,9 +596,16 @@ class ToolsGenExecutor(ToolsBaseExecutor):
             rule = self.task_ref.get_stage_rule(tool_infos.current_task_stage)
             if not rule:
                 raise RuntimeError(f"Empty rule whereas the stage is a textonly in {self.task_ref.name} for id {tool_infos.current_task_stage}")
+            question = self.task_ref.get_init_situation(tool_infos.current_task_stage).instruction.get_content()
             if self.randomized:
                 rule = self.randomizer.traduce_attributes_to_llm(rule)
-            payload = JudgePayload(rule=rule, model_answer=tool_infos.answer.say, id=tool_infos.node_id)
+                question = self.randomizer.traduce_attributes_to_llm(question)
+            payload = JudgePayload(
+                rule=rule,
+                model_answer=tool_infos.answer.say,
+                id=tool_infos.node_id,
+                question=question,
+            )
             with self.verif_lock:
                 self.tool_in_verif[tool_infos.node_id] = (tool_infos, nb_retry+1)
             self.worker.submit(payload, callback=self._judge_done)
