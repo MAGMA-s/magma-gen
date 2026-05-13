@@ -1,6 +1,9 @@
 {
   "defaults": {
-    "args": ["--mode", "single"],
+    "args": [
+      "--mode",
+      "single"
+    ],
     "seed": 1,
     "max_total_target_steps": 15,
     "start_index": 2,
@@ -9,46 +12,63 @@
   },
   "blocks": [
     {
-      "name": "m1-coffee",
-      "definition": "make_coffee.SimpleDefinition",
-      "count": 2,
-      "max_total_target_steps": 20  
-    },
-    {
-      "name": "m1-delivery",
-      "definition": "delivery.EvolvingRecipeDefinition",
-      "count": 2,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "m1-color-def",
-      "definition": "color_sorting.SortingDefinition",
-      "count": 2,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "m1-laundry",
-      "definition": "laundry.MainDefinition",
-      "count": 2,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "m1-buttons",
-      "definition": "press_button.PressButtonDefinition",
-      "count": 2,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "m1-ws-simple",
+      "name": "1branch-ws-simple",
       "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 1,
+      "count": 7,
       "max_total_target_steps": 12
     },
     {
-      "name": "m1-ws-category",
-      "definition": "warehouse_sorting.SortingCategoryDefinition",
-      "count": 1,
+      "name": "1branch-ws-forbid",
+      "definition": "warehouse_sorting.SimpleSortingDefinition",
+      "count": 8,
       "max_total_target_steps": 12
+    },
+    {
+      "name": "1branch-ws-category",
+      "definition": "warehouse_sorting.SortingCategoryDefinition",
+      "count": 15,
+      "max_total_target_steps": 12
+    },
+    {
+      "name": "1branch-coffee",
+      "definition": "make_coffee.SimpleDefinition",
+      "count": 15,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "1branch-coffee-team",
+      "definition": "make_coffee.TeamDefinition",
+      "count": 15,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "1branch-delivery",
+      "definition": "delivery.EvolvingRecipeDefinition",
+      "count": 30,
+      "max_total_target_steps": 12
+    },
+    {
+      "name": "1branch-color-def",
+      "definition": "color_sorting.SortingDefinition",
+      "count": 25,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "1branch-color-clean",
+      "preset": "color_sorting.CleanTablePreset",
+      "count": 5
+    },
+    {
+      "name": "1branch-laundry",
+      "definition": "laundry.MainDefinition",
+      "count": 30,
+      "max_total_target_steps": 20
+    },
+    {
+      "name": "1branch-buttons",
+      "definition": "press_button.PressButtonDefinition",
+      "count": 30,
+      "max_total_target_steps": 20
     }
   ]
 }
