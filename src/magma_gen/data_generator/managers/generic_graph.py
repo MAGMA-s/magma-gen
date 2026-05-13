@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from concurrent.futures import Future
 
 from ..data_graph import NodeResult
-from .counter import CounterManager, RootTrajectory, FinishedTrajectory
+from .counter import BaseCounterManager, RootTrajectory, StageRetryTrajectory, FinishedTrajectory
 
 from magma_core.base.data_structures import (
     ToolStatus, Situation, Instruction, TemplateInstruction, UserInstruction
@@ -36,6 +36,7 @@ RunningNodeType = TypeVar("RunningNodeType", bound=RunningNodeProtocol)
 class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType, RunningNodeType]):
 
     root_nodes : List[CompleteSituationNodeType] = []
+    retry_stage_nodes : Dict[int, List[SituationNodeType]]
 
     pending : Queue[SituationNodeType] = Queue() # Stock situation computed from model generation
 
@@ -50,12 +51,12 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
 
     NODE_ID = 1
 
-    counter_manager : CounterManager
+    counter_manager : BaseCounterManager
     worker : Union[LMWorker, LMWorkerPool]
     no_more_node_availaible : int # Stock if the last periodic get from counter was empty
     logger : logging.Logger
 
-    def __init__(self, counter_manager : CounterManager, ollama_worker : Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
+    def __init__(self, counter_manager : BaseCounterManager, ollama_worker : Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
         self.counter_manager = counter_manager
         self.worker = ollama_worker
         self.logger = logging.getLogger("GRAPH")
@@ -66,6 +67,7 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         self.thread_exception = None
         self.exception_lock = threading.Lock()
         self.pending_for_paraphrasing = {}
+        self.retry_stage_nodes = {}
 
         self.max_history_length = max_history_length
 
@@ -99,6 +101,10 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
         self.thread_running = False
 
     def _handle_released_trajectory(self, traj: FinishedTrajectory) -> None:
+        if isinstance(traj, StageRetryTrajectory):
+            self._requeue_initial_stage_nodes(traj.stage_id)
+            return
+
         if isinstance(traj, RootTrajectory) or (
             traj.next_situation is None and getattr(traj, "terminal_node", None) is None
         ):
@@ -145,6 +151,30 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
                 parent_node=traj.terminal_node, #type: ignore
                 override_instruction=traj.override_instruction
             )
+
+    def register_initial_stage_node(self, node: SituationNodeType) -> None:
+        stage_id = node.get_stage_id()  # type: ignore[attr-defined]
+        nodes = self.retry_stage_nodes.setdefault(stage_id, [])
+        if node not in nodes:
+            nodes.append(node)
+
+    def _requeue_initial_stage_nodes(self, stage_id: int) -> None:
+        nodes = self.retry_stage_nodes.get(stage_id, [])
+        if len(nodes) == 0:
+            self.logger.warning(
+                "Cannot retry stage %d because no initial stage node is registered",
+                stage_id,
+            )
+            return
+
+        for node in nodes:
+            self.counter_manager.count_pending_per_stage(stage_id)
+            self.pending.put(node)
+        self.logger.info(
+            "Re-queued %d initial situation node(s) for stage %d retry",
+            len(nodes),
+            stage_id,
+        )
 
     def _build_paraphrasing_payload(self, traj : FinishedTrajectory) -> ParaphrasingPayload:
         queries = []
@@ -262,6 +292,7 @@ class BaseGraphManager(ABC, Generic[CompleteSituationNodeType, SituationNodeType
 
     def reset(self):
         self.root_nodes = []
+        self.retry_stage_nodes = {}
         with self.running_lock:
             self.running.clear()
         with self.paraphrasing_lock:

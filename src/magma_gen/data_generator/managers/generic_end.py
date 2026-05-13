@@ -11,7 +11,7 @@ from ..data_graph import FixedAnswer
 from ..coaching import CoachingManager
 from ..coaching.coach_structure import CoachingTerminalEvent, StepStatusSummary
 from .generic_graph import BaseGraphManager
-from .counter import CounterManager, FinishedTrajectory
+from .counter import BaseCounterManager, FinishedTrajectory
 
 from magma_core.base.data_structures import (
      ToolStatus, StageSuccess, StageState, ToolErrorFlag,
@@ -38,12 +38,12 @@ class BaseNodeEndManager(ABC):
     worker : Union[LMWorker, LMWorkerPool]
     coaching_manager : Optional[CoachingManager]
     graph_manager : BaseGraphManager
-    counter_manager : CounterManager
+    counter_manager : BaseCounterManager
     deactivate_coaching : bool
     progress_logger : logging.Logger
     completion_events : List[CompletionEvent]
 
-    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : Union[LMWorker, LMWorkerPool], counter_manager : CounterManager) -> None:
+    def __init__(self, graph_manager : BaseGraphManager, coaching_manager : Optional[CoachingManager], ollama_worker : Union[LMWorker, LMWorkerPool], counter_manager : BaseCounterManager) -> None:
         self.worker = ollama_worker
         self.coaching_manager = coaching_manager
         self.graph_manager = graph_manager

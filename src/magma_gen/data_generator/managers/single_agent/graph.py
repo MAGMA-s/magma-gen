@@ -42,6 +42,7 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
             self.counter_manager.count_pending_per_stage(0)
             self.pending.put(n)
             self.root_nodes.append(n)
+            self.register_initial_stage_node(n)
 
 
     def create_situation_node(
@@ -100,6 +101,8 @@ class SingleGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, 
             reset_step=reset_step
         )
         parent_node.add_child(n)
+        if reset_step:
+            self.register_initial_stage_node(n)
         self.counter_manager.count_pending_per_stage(n.get_stage_id()) # here we take the stage_id of the situation (automatic increment of stage in case of success in past node)
         self.pending.put(n)
 

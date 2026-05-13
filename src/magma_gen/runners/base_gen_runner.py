@@ -7,7 +7,7 @@ import os, json, logging, time, random
 from collections import defaultdict
 
 from ..data_generator.data_graph import NodeResult
-from ..data_generator.managers import CoachingManager, CounterManager, BaseGraphManager, BaseNodeEndManager
+from ..data_generator.managers import CoachingManager, BaseCounterManager, BaseGraphManager, BaseNodeEndManager
 from magma_gen.executor import ToolsGenExecutor
 from ..data_generator.managers import BaseAgentManager
 from .logger import setup_logging
@@ -35,7 +35,7 @@ class GenerationRunner(ABC):
     data_manager : BaseGraphManager
     node_end_manager : BaseNodeEndManager
     coaching_manager : Optional[CoachingManager]
-    counter_manager : CounterManager
+    counter_manager : BaseCounterManager
 
     # Task Generator
     task_generator : TaskGenerator
@@ -98,7 +98,7 @@ class GenerationRunner(ABC):
             )
         worker = _build_submit_worker(config.backends)
 
-        self.counter_manager = CounterManager(
+        self.counter_manager = BaseCounterManager.create(
             nb_branch=config.generate["nb_branch"],
             max_launch=config.generate["max_start_per_stage"],
             dual_mode=dual_mode
