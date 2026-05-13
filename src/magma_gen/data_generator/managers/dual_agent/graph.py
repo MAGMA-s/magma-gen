@@ -11,7 +11,7 @@ from magma_core.protocol.payload.coaching_payload import CleanMemoryPayload
 from magma_core.workers import LMWorker, LMWorkerPool
 from magma_core.utils.text_utils import transform_memorizer_output_to_json
 
-from magma_gen.data_generator.managers.counter import CounterManager
+from magma_gen.data_generator.managers.counter import BaseCounterManager
 from ..generic_graph import BaseGraphManager
 from magma_gen.data_generator.data_graph import NodeResult
 from magma_gen.data_generator.data_graph.dual_agent_node import CommanderNode, SituationNode, CompleteSituationNode, AdditionalSituationNode, MemorizerNode
@@ -31,7 +31,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
 
     _pending_memory_update : Dict[int,PendingMemoryUpdate]
 
-    def __init__(self, counter_manager: CounterManager, ollama_worker: Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
+    def __init__(self, counter_manager: BaseCounterManager, ollama_worker: Union[LMWorker, LMWorkerPool], max_history_length : int) -> None:
         super().__init__(counter_manager, ollama_worker, max_history_length=max_history_length)
         self._pending_memory_update = {}
     
@@ -55,6 +55,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
             self.counter_manager.count_pending_per_stage(0)
             self.pending.put(n)
             self.root_nodes.append(n)
+            self.register_initial_stage_node(n)
 
 
     def create_situation_node(
@@ -155,6 +156,8 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
                 reset_step=reset_step
             )
             memorizer_node.add_child(n)
+            if reset_step:
+                self.register_initial_stage_node(n)
             self.counter_manager.count_pending_per_stage(n.get_stage_id()) # here we take the stage_id of the situation (automatic increment of stage in case of success in past node)
             self.pending.put(n)
 
@@ -276,6 +279,7 @@ class DualGraphManager(BaseGraphManager[CompleteSituationNode, SituationNode, Co
         )
         self.counter_manager.count_pending_per_stage(n.get_stage_id()) # here we take the stage_id of the situation (automatic increment of stage in case of success in past node)
         memorizer_node.add_child(n)
+        self.register_initial_stage_node(n)
         self.pending.put(n)
     
     def _maj_memory(self, origin_memory : List[str], update : Dict[str, List], preserved_memory_indices : List[int]) -> List[str]:

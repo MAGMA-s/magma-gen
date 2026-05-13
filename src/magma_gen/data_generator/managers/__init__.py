@@ -9,4 +9,9 @@ from .generic_end import BaseNodeEndManager
 from .generic_agent import BaseAgentManager
 
 from ..coaching import CoachingManager
-from .counter import CounterManager
+from .counter import (
+    BaseCounterManager,
+    BranchingCounterManager,
+    SingleBranchCounterManager,
+    CounterManager,
+)
