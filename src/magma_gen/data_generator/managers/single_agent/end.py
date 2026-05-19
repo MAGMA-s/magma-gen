@@ -11,6 +11,10 @@ from magma_core.base.data_structures import StatusReturn
 
 from ..generic_end import BaseNodeEndManager
 
+# Baseline switch: keep coached nodes attached to the graph/export, but do not
+# send them back to the executor for validation/continuation.
+REEXECUTE_COACHED_NODES = False
+
 class SingleNodeEndManager(BaseNodeEndManager):
 
     coaching_pending : Queue[AgentNode] = Queue() # Stock Commander node (from coaching) which need to be completed by a Memory node and executed
@@ -52,6 +56,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
 
             created_nodes: List[AgentNode] = []
             executed_nodes: List[AgentNode] = []
+            saved_only_nodes: List[AgentNode] = []
             new_fixed_node: Optional[AgentNode] = None
             skipped_injections = 0
 
@@ -98,7 +103,10 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 if injection is answer.main:
                     new_fixed_node = created
                 if injection.send_to_execution:
-                    executed_nodes.append(created)
+                    if REEXECUTE_COACHED_NODES:
+                        executed_nodes.append(created)
+                    else:
+                        saved_only_nodes.append(created)
 
             if not created_nodes:
                 self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
@@ -116,7 +124,7 @@ class SingleNodeEndManager(BaseNodeEndManager):
                 continue
 
             for node in created_nodes:
-                if node in executed_nodes:
+                if node in executed_nodes or node in saved_only_nodes:
                     continue
                 has_child = hasattr(node, "child") and node.child is not None
                 if not has_child and len(node.alternatives) == 0:
@@ -130,6 +138,16 @@ class SingleNodeEndManager(BaseNodeEndManager):
                         node.add_coaching_attempt_id(attempt_id)
             else:
                 self.counter_manager.register_completed_coaching(stage_id, track_future_success=False)
+                if saved_only_nodes:
+                    self.logger.info(
+                        (
+                            "Coaching re-execution disabled; saved %d coached node(s) for node=%d "
+                            "stage=%d without queuing them for execution"
+                        ),
+                        len(saved_only_nodes),
+                        answer.fixed_node.get_id(),
+                        stage_id,
+                    )
 
             self.counter_manager.del_coaching_per_stage(stage_id, answer.traj_solved) # We do this after to ensure that the node is added before to pending coaching
             self.logger.info(
