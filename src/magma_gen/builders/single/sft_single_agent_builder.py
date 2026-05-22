@@ -20,6 +20,10 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
     def _is_export_candidate(self, answer: Dict) -> bool:
         return not self._is_faulty_answer(answer) and not self._is_catastrophic_answer(answer)
 
+    def _is_coached_answer(self, answer: Dict) -> bool:
+        coaching = answer.get("coaching") or {}
+        return coaching.get("type_coaching") is not None
+
     def _compute_score(self, score : Dict, gamma : float, non_optimal_penality : float = 0.5) -> float:
         depth = 1
         s = 0
@@ -60,6 +64,7 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
     def _recursive_commander_scoring(self, config : Dict, filename: str, stage : int):
         data = self._load_file(config["commander_folder"], filename)
         out = []
+        forced_export_answers = []
         scored_answers = []
         delta = 0.1
 
@@ -67,6 +72,7 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
         cur_stage = stage
         for idx, answer in enumerate(data["answers"]):
             export_candidate = self._is_export_candidate(answer)
+            force_export = export_candidate and self._is_coached_answer(answer)
 
             if isinstance(answer["data"],str) or "bad_answer" in answer["data"]: #bad format
                 continue
@@ -77,8 +83,12 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
             if answer["score"] == {}: 
                 if answer["type"] != 3:
                     raise RuntimeError("An empty score which is not additional was found")
-                if export_candidate and answer["data"]["action"] == {}:
+                if force_export:
+                    forced_export_answers.append(answer["data"])
+                elif export_candidate and answer["data"]["action"] == {}:
                     compare.append(answer['data']) #We do not want additional data with some actions
+            elif force_export:
+                forced_export_answers.append(answer["data"])
             elif export_candidate:
                 scored_answers.append({
                     "score": self._compute_score(answer["score"], gamma=0.4),
@@ -108,6 +118,10 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
             base_data = self._randomize_situation(config['tools'], data['situation'],{})
             payload = self._com_scorer.build_leaf_comparison(compare, base_data, cur_stage, True)
             self._send_to_workers(payload)
+
+        for d in forced_export_answers:
+            new = self._randomize_situation(config['tools'], data['situation'],d)
+            out.extend(new)
 
         if len(scored_answers) != 0:
             selected_data = self._select_best_scored_answers(scored_answers, delta)

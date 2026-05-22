@@ -22,6 +22,7 @@ from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
 
+import pytest
 from magma_core.base.data_structures import Situation, StatusReturn, UserInstruction
 from magma_gen.builders.dual.sft_dual_builder import SFT_DUAL_Builder
 from magma_gen.builders.single.sft_single_agent_builder import SFT_SA_Builder
@@ -90,10 +91,11 @@ BaseNodeEndManager = _load_module(
     "magma_gen.data_generator.managers.generic_end",
     _MANAGERS_PATH / "generic_end.py",
 ).BaseNodeEndManager
-SingleNodeEndManager = _load_module(
+_single_end_module = _load_module(
     "magma_gen.data_generator.managers.single_agent.end",
     _MANAGERS_PATH / "single_agent" / "end.py",
-).SingleNodeEndManager
+)
+SingleNodeEndManager = _single_end_module.SingleNodeEndManager
 SingleAgentManager = _load_module(
     "magma_gen.data_generator.managers.single_agent.single_agent",
     _MANAGERS_PATH / "single_agent" / "single_agent.py",
@@ -110,6 +112,11 @@ dual_export_data_from_graph = _load_module(
     "magma_gen.data_generator.managers.dual_agent.exporter",
     _MANAGERS_PATH / "dual_agent" / "exporter.py",
 ).export_data_from_graph
+
+
+@pytest.fixture(autouse=True)
+def _reexecute_coached_nodes_by_default(monkeypatch):
+    monkeypatch.setattr(_single_end_module, "REEXECUTE_COACHED_NODES", True)
 
 
 def _make_situation(query: str) -> Situation:
@@ -478,6 +485,57 @@ def test_single_end_invalid_reinjection_is_not_queued() -> None:
     ])
 
     assert manager.coaching_pending.empty()
+    assert counter_manager.registered == [(0, False)]
+    assert counter_manager.deleted == [(0, 1)]
+
+
+def test_single_end_save_only_reinjection_is_attached_without_queueing(monkeypatch) -> None:
+    monkeypatch.setattr(_single_end_module, "REEXECUTE_COACHED_NODES", False)
+    root = SingleSituationNode(_make_situation("q0"))
+    fixed_node = AgentNode(
+        parent=root,
+        stage_id=0,
+        id=1,
+        think="old-think",
+        say="old-say",
+        action={"name": "take", "arguments": {"target": "cube"}},
+    )
+    root.add_child(fixed_node)
+
+    counter_manager = _FakeCounterManager()
+    graph_manager = _FakeGraphForEnd()
+    manager = SingleNodeEndManager(
+        graph_manager=graph_manager,  # type: ignore[arg-type]
+        coaching_manager=None,
+        ollama_worker=None,  # type: ignore[arg-type]
+        counter_manager=counter_manager,  # type: ignore[arg-type]
+    )
+    _drain_queue(manager.coaching_pending)
+
+    manager.add_coaching_nodes([
+        FixedAnswer(
+            fixed_node=fixed_node,
+            traj_solved=1,
+            coaching_type="failure:recover_planner_error",
+            main=NodeInjection(
+                answer={
+                    "think": "coach-think",
+                    "say": "coach-say",
+                    "action": {"name": "take", "arguments": {"target": "cube"}},
+                },
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            ),
+        )
+    ])
+
+    assert manager.coaching_pending.empty()
+    assert len(root.childs) == 2
+    coached_node = root.childs[1]
+    assert coached_node.get_data()["say"] == "coach-say"
+    assert coached_node.stage_end == 0
+    assert coached_node.get_coaching_dict()["type_coaching"] == "failure:recover_planner_error"
+    assert coached_node.get_coaching_dict()["coaching_role"] == "fixed_node"
+    assert fixed_node.get_coaching_dict()["diagnosed_as_faulty"] is True
     assert counter_manager.registered == [(0, False)]
     assert counter_manager.deleted == [(0, 1)]
 
