@@ -67,6 +67,12 @@ def parse_args():
         action="store_true",
         help="Skip folders that already contain a dataset export."
     )
+    parser.add_argument(
+        "--force_export_coached_answers",
+        "--force-export-coached-answers",
+        action="store_true",
+        help="For single-agent SFT export, force valid coached answers into the export instead of ranking them only by score."
+    )
     return parser.parse_args()
 
 
@@ -240,6 +246,14 @@ def build_builder(args, backends) -> DatasetBuilder:
             args.memorizer_mode,
             args.nb_of_augment,
             backends,
+        )
+
+    if builder_cls is SFT_SA_Builder:
+        return builder_cls(
+            args.commander_mode,
+            args.nb_of_augment,
+            backends,
+            force_export_coached_answers=getattr(args, "force_export_coached_answers", False),
         )
 
     return builder_cls(

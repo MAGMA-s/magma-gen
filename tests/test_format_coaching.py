@@ -995,10 +995,11 @@ def test_dual_export_serializes_coaching_dict_for_commander_and_memorizer(tmp_pa
     assert memorizer_answer["coaching"]["type_coaching"] == "system:clean_memory"
 
 
-def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
-    def _run_builder(answer_coaching, answer_type=2):
+def test_single_sft_builder_does_not_force_export_coached_answers_by_default() -> None:
+    def _run_builder(answer_coaching, answer_type=2, force_export=False):
         builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
         builder.nb_of_augment = 1
+        builder.force_export_coached_answers = force_export
         builder.c_datas = Queue()
         builder._load_file = lambda folder, filename: {
             "situation": {},
@@ -1042,7 +1043,15 @@ def test_single_sft_builder_edge_case_uses_type_coaching_only() -> None:
         "trajectory_diagnostic_applied": True,
     })
 
-    assert coached == [{"action": {"name": "take"}}]
+    forced_coached = _run_builder({
+        "type_coaching": "format_error:format_fix",
+        "diagnosed_as_faulty": False,
+        "diagnostic_types": [],
+        "trajectory_diagnostic_applied": False,
+    }, force_export=True)
+
+    assert coached == []
+    assert forced_coached == [{"action": {"name": "take"}}]
     assert coached_but_faulty == []
     assert coached_but_catastrophic == []
     assert diagnosed_only == []

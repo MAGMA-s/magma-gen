@@ -13,7 +13,7 @@ from ..generic_end import BaseNodeEndManager
 
 # Baseline switch: keep coached nodes attached to the graph/export, but do not
 # send them back to the executor for validation/continuation.
-REEXECUTE_COACHED_NODES = False
+REEXECUTE_COACHED_NODES = True
 
 class SingleNodeEndManager(BaseNodeEndManager):
 

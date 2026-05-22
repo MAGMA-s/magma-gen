@@ -4,12 +4,23 @@
 
 from typing import List, Dict
 import json
+from magma_core.configs import BackendConfig
 from . import SingleAgentDatasetBuilder
 
 class SFT_SA_Builder(SingleAgentDatasetBuilder):
     """
     Single Agent version of the SFT builder
     """
+    def __init__(
+        self,
+        commander_scoring_mode: str,
+        nb_of_augment: int,
+        backends: Dict[str, BackendConfig],
+        force_export_coached_answers: bool = False,
+    ) -> None:
+        super().__init__(commander_scoring_mode, nb_of_augment, backends)
+        self.force_export_coached_answers = force_export_coached_answers
+
     def _is_faulty_answer(self, answer: Dict) -> bool:
         coaching = answer.get("coaching") or {}
         return coaching.get("diagnosed_as_faulty", False)
@@ -23,6 +34,9 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
     def _is_coached_answer(self, answer: Dict) -> bool:
         coaching = answer.get("coaching") or {}
         return coaching.get("type_coaching") is not None
+
+    def _should_force_export_coached_answers(self) -> bool:
+        return bool(getattr(self, "force_export_coached_answers", False))
 
     def _compute_score(self, score : Dict, gamma : float, non_optimal_penality : float = 0.5) -> float:
         depth = 1
@@ -67,12 +81,17 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
         forced_export_answers = []
         scored_answers = []
         delta = 0.1
+        force_export_coached_answers = self._should_force_export_coached_answers()
 
         compare = []
         cur_stage = stage
         for idx, answer in enumerate(data["answers"]):
             export_candidate = self._is_export_candidate(answer)
-            force_export = export_candidate and self._is_coached_answer(answer)
+            force_export = (
+                force_export_coached_answers
+                and export_candidate
+                and self._is_coached_answer(answer)
+            )
 
             if isinstance(answer["data"],str) or "bad_answer" in answer["data"]: #bad format
                 continue
