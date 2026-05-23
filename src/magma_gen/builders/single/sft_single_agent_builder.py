@@ -17,9 +17,11 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
         nb_of_augment: int,
         backends: Dict[str, BackendConfig],
         force_export_coached_answers: bool = False,
+        skip_coached_answers: bool = False,
     ) -> None:
         super().__init__(commander_scoring_mode, nb_of_augment, backends)
         self.force_export_coached_answers = force_export_coached_answers
+        self.skip_coached_answers = skip_coached_answers
 
     def _is_faulty_answer(self, answer: Dict) -> bool:
         coaching = answer.get("coaching") or {}
@@ -29,7 +31,11 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
         return answer.get("type") == -1
 
     def _is_export_candidate(self, answer: Dict) -> bool:
-        return not self._is_faulty_answer(answer) and not self._is_catastrophic_answer(answer)
+        if self._is_faulty_answer(answer) or self._is_catastrophic_answer(answer):
+            return False
+        if self._should_skip_coached_answers() and self._is_coached_answer(answer):
+            return False
+        return True
 
     def _is_coached_answer(self, answer: Dict) -> bool:
         coaching = answer.get("coaching") or {}
@@ -37,6 +43,9 @@ class SFT_SA_Builder(SingleAgentDatasetBuilder):
 
     def _should_force_export_coached_answers(self) -> bool:
         return bool(getattr(self, "force_export_coached_answers", False))
+
+    def _should_skip_coached_answers(self) -> bool:
+        return bool(getattr(self, "skip_coached_answers", False))
 
     def _compute_score(self, score : Dict, gamma : float, non_optimal_penality : float = 0.5) -> float:
         depth = 1

@@ -73,7 +73,18 @@ def parse_args():
         action="store_true",
         help="For single-agent SFT export, force valid coached answers into the export instead of ranking them only by score."
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--skip_coached_answers",
+        "--skip-coached-answers",
+        "--no_coached_answers",
+        "--no-coached-answers",
+        action="store_true",
+        help="For single-agent SFT export, exclude coached answers from the export even when they are valid and well scored."
+    )
+    args = parser.parse_args()
+    if args.force_export_coached_answers and args.skip_coached_answers:
+        parser.error("--skip_coached_answers cannot be combined with --force_export_coached_answers")
+    return args
 
 
 def _normalize_backend_instances(raw_backends: Optional[List[str]]) -> List[str]:
@@ -254,6 +265,7 @@ def build_builder(args, backends) -> DatasetBuilder:
             args.nb_of_augment,
             backends,
             force_export_coached_answers=getattr(args, "force_export_coached_answers", False),
+            skip_coached_answers=getattr(args, "skip_coached_answers", False),
         )
 
     return builder_cls(
