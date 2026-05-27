@@ -120,6 +120,89 @@ def test_launch_export_cli_accepts_skip_pre_made(monkeypatch) -> None:
     assert args.skip_pre_made is True
 
 
+def test_launch_export_cli_accepts_skip_coached_answers(monkeypatch) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["launch_export.py", "out", "SFT", "--skip_coached_answers"],
+    )
+
+    args = launch_export_module.parse_args()
+
+    assert args.skip_coached_answers is True
+
+
+def test_launch_export_cli_accepts_only_first_child(monkeypatch) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["launch_export.py", "out", "SFT", "--only-first-child"],
+    )
+
+    args = launch_export_module.parse_args()
+
+    assert args.only_first_child is True
+
+
+def test_launch_export_build_builder_passes_skip_coached_answers(monkeypatch) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    captured = {}
+
+    class _FakeSFTSingleBuilder:
+        def __init__(
+            self,
+            commander_mode,
+            nb_of_augment,
+            backends,
+            force_export_coached_answers=False,
+            skip_coached_answers=False,
+            only_first_child=False,
+        ) -> None:
+            captured["commander_mode"] = commander_mode
+            captured["nb_of_augment"] = nb_of_augment
+            captured["backends"] = backends
+            captured["force_export_coached_answers"] = force_export_coached_answers
+            captured["skip_coached_answers"] = skip_coached_answers
+            captured["only_first_child"] = only_first_child
+
+    monkeypatch.setattr(launch_export_module, "SFT_SA_Builder", _FakeSFTSingleBuilder)
+    monkeypatch.setattr(
+        launch_export_module,
+        "resolve_builder_class",
+        lambda args: _FakeSFTSingleBuilder,
+    )
+
+    args = SimpleNamespace(
+        commander_mode="lazy",
+        nb_of_augment=2,
+        force_export_coached_answers=False,
+        skip_coached_answers=True,
+        only_first_child=True,
+    )
+
+    builder = launch_export_module.build_builder(args, {"backend": object()})
+
+    assert isinstance(builder, _FakeSFTSingleBuilder)
+    assert captured["skip_coached_answers"] is True
+    assert captured["only_first_child"] is True
+
+
+def test_launch_export_only_first_child_is_single_sft_only(monkeypatch) -> None:
+    launch_export_module = importlib.import_module("magma_gen.launch_export")
+    monkeypatch.setattr(
+        launch_export_module,
+        "resolve_builder_class",
+        lambda args: launch_export_module.DPO_SA_Builder,
+    )
+
+    args = SimpleNamespace(only_first_child=True)
+
+    with pytest.raises(NotImplementedError):
+        launch_export_module.build_builder(args, {"backend": object()})
+
+
 def test_launch_export_splits_pre_made_folders(tmp_path) -> None:
     launch_export_module = importlib.import_module("magma_gen.launch_export")
     done_folder = tmp_path / "done"

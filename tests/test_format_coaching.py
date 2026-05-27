@@ -1001,6 +1001,8 @@ def test_single_sft_builder_does_not_force_export_coached_answers_by_default() -
         builder.nb_of_augment = 1
         builder.force_export_coached_answers = force_export
         builder.c_datas = Queue()
+        builder._record_step_seen = lambda count=1: None
+        builder._record_step_with_data = lambda count=1: None
         builder._load_file = lambda folder, filename: {
             "situation": {},
             "answers": [
@@ -1057,10 +1059,161 @@ def test_single_sft_builder_does_not_force_export_coached_answers_by_default() -
     assert diagnosed_only == []
 
 
+def test_single_sft_builder_skips_coached_answers_when_requested() -> None:
+    builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
+    builder.nb_of_augment = 1
+    builder.force_export_coached_answers = True
+    builder.skip_coached_answers = True
+    builder.c_datas = Queue()
+    builder._record_step_seen = lambda count=1: None
+    builder._record_step_with_data = lambda count=1: None
+    builder._load_file = lambda folder, filename: {
+        "situation": {},
+        "answers": [
+            {
+                "data": {"action": {"name": "coached-best"}},
+                "type": 2,
+                "file": "leaf",
+                "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                "coaching": {
+                    "type_coaching": "format_error:format_fix",
+                    "diagnosed_as_faulty": False,
+                    "diagnostic_types": [],
+                    "trajectory_diagnostic_applied": False,
+                },
+            },
+            {
+                "data": {"action": {"name": "kept-uncoached"}},
+                "type": 2,
+                "file": "leaf",
+                "score": {"stage_0": {"optimal": 0, "non-optimal": 1, "total_child": 1}},
+                "coaching": {
+                    "type_coaching": None,
+                    "diagnosed_as_faulty": False,
+                    "diagnostic_types": [],
+                    "trajectory_diagnostic_applied": False,
+                },
+            },
+        ],
+    }
+    builder._randomize_situation = lambda tools, situation, answer: [answer]
+    builder._send_to_workers = lambda payload: None
+
+    builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "0.json", 0)
+
+    assert list(builder.c_datas.queue) == [{"action": {"name": "kept-uncoached"}}]
+
+
+def test_single_sft_builder_only_first_child_follows_first_success_path() -> None:
+    builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
+    builder.nb_of_augment = 1
+    builder.only_first_child = True
+    builder.c_datas = Queue()
+    builder._record_step_seen = lambda count=1: None
+    builder._record_step_with_data = lambda count=1: None
+
+    files = {
+        "0.json": {
+            "situation": {"step": 0},
+            "answers": [
+                {
+                    "data": {"action": {"name": "first-root"}},
+                    "type": 0,
+                    "file": "1.json",
+                    "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+                {
+                    "data": {"action": {"name": "ignored-root"}},
+                    "type": 2,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+            ],
+        },
+        "1.json": {
+            "situation": {"step": 1},
+            "answers": [
+                {
+                    "data": {"action": {}},
+                    "type": 3,
+                    "file": "2.json",
+                    "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+            ],
+        },
+        "2.json": {
+            "situation": {"step": 2},
+            "answers": [
+                {
+                    "data": {"action": {"name": "first-terminal"}},
+                    "type": 2,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+            ],
+        },
+    }
+    builder._load_file = lambda folder, filename: files[filename]
+    builder._randomize_situation = lambda tools, situation, answer: [
+        {"step": situation["step"], "action": answer["action"].get("name", {})}
+    ]
+
+    builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "0.json", 0)
+
+    assert list(builder.c_datas.queue) == [
+        {"step": 0, "action": "first-root"},
+        {"step": 1, "action": {}},
+        {"step": 2, "action": "first-terminal"},
+    ]
+
+
+def test_single_sft_builder_only_first_child_stops_on_first_failure() -> None:
+    builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
+    builder.nb_of_augment = 1
+    builder.only_first_child = True
+    builder.c_datas = Queue()
+    builder._record_step_seen = lambda count=1: None
+    builder._record_step_with_data = lambda count=1: None
+
+    files = {
+        "0.json": {
+            "situation": {"step": 0},
+            "answers": [
+                {
+                    "data": {"action": {"name": "first-fails"}},
+                    "type": -1,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 0, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+                {
+                    "data": {"action": {"name": "ignored-success"}},
+                    "type": 2,
+                    "file": "leaf",
+                    "score": {"stage_0": {"optimal": 1, "non-optimal": 0, "total_child": 1}},
+                    "coaching": {},
+                },
+            ],
+        },
+    }
+    builder._load_file = lambda folder, filename: files[filename]
+    builder._randomize_situation = lambda tools, situation, answer: [answer]
+
+    builder._recursive_commander_scoring({"commander_folder": "", "tools": []}, "0.json", 0)
+
+    assert list(builder.c_datas.queue) == []
+
+
 def test_single_sft_builder_discards_faulty_and_catastrophic_before_ranking() -> None:
     builder = SFT_SA_Builder.__new__(SFT_SA_Builder)
     builder.nb_of_augment = 1
     builder.c_datas = Queue()
+    builder._record_step_seen = lambda count=1: None
+    builder._record_step_with_data = lambda count=1: None
     builder._load_file = lambda folder, filename: {
         "situation": {},
         "answers": [

@@ -81,6 +81,15 @@ def parse_args():
         action="store_true",
         help="For single-agent SFT export, exclude coached answers from the export even when they are valid and well scored."
     )
+    parser.add_argument(
+        "--only_first_child",
+        "--only-first-child",
+        action="store_true",
+        help=(
+            "For single-agent SFT baseline export, follow only the first answer of each step "
+            "and stop the trajectory when that first-child path fails."
+        )
+    )
     args = parser.parse_args()
     if args.force_export_coached_answers and args.skip_coached_answers:
         parser.error("--skip_coached_answers cannot be combined with --force_export_coached_answers")
@@ -250,6 +259,8 @@ def resolve_builder_class(args) -> Type[DatasetBuilder]:
 
 def build_builder(args, backends) -> DatasetBuilder:
     builder_cls = resolve_builder_class(args)
+    if getattr(args, "only_first_child", False) and builder_cls is not SFT_SA_Builder:
+        raise NotImplementedError("--only-first-child is only supported for single-agent SFT export.")
 
     if builder_cls is SFT_DUAL_Builder:
         return builder_cls(
@@ -266,6 +277,7 @@ def build_builder(args, backends) -> DatasetBuilder:
             backends,
             force_export_coached_answers=getattr(args, "force_export_coached_answers", False),
             skip_coached_answers=getattr(args, "skip_coached_answers", False),
+            only_first_child=getattr(args, "only_first_child", False),
         )
 
     return builder_cls(

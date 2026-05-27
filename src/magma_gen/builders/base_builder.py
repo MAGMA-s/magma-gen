@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Loan Bernat
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Type, List, Dict
 import json, os, threading, random
 from queue import Queue
@@ -14,6 +15,24 @@ from magma_core.configs import BackendConfig
 from magma_core.workers import LMWorker
 from magma_core.protocol.payload import BasePayload
 
+
+@dataclass
+class ExportStats:
+    total_steps_seen: int = 0
+    steps_with_data: int = 0
+
+    @property
+    def steps_discarded(self) -> int:
+        return max(0, self.total_steps_seen - self.steps_with_data)
+
+    def to_dict(self) -> Dict[str, int]:
+        return {
+            "nb_total_steps_parcouru": self.total_steps_seen,
+            "steps_avec_une_donnee": self.steps_with_data,
+            "steps_discard": self.steps_discarded,
+        }
+
+
 class DatasetBuilder(ABC):
     """
     Base class to export data to form a DATASET from an output folder of the generation pipeline.
@@ -23,6 +42,8 @@ class DatasetBuilder(ABC):
     """
     COMMANDER_DATA_FILENAME = "commander_data.json"
     MEMORIZER_DATA_FILENAME = "memorizer_data.json"
+    STATS_FILENAME = "stats.json"
+    EXPORT_STATS_ENABLED = False
     PRE_MADE_MARKER_FILENAME = COMMANDER_DATA_FILENAME
 
     COM_SCORER_CLS : Type[SpecificScorer]
@@ -73,6 +94,8 @@ class DatasetBuilder(ABC):
         self.pending_payloads = Queue()
         self.c_datas = Queue()
         self.m_datas = Queue()
+        self.export_stats = ExportStats()
+        self.export_stats_lock = threading.Lock()
         self.workers = []
         for _, backend_config in backends.items():
             print(f"[BUILDER] Creating a worker to {backend_config.endpoint}")
@@ -88,6 +111,21 @@ class DatasetBuilder(ABC):
         with open(os.path.join(overall_path, filename), "r") as f:
             out = json.load(f)
         return out
+
+    def _reset_export_stats(self):
+        with self.export_stats_lock:
+            self.export_stats = ExportStats()
+
+    def _record_step_seen(self, count: int = 1):
+        with self.export_stats_lock:
+            self.export_stats.total_steps_seen += count
+
+    def _record_step_with_data(self, count: int = 1):
+        with self.export_stats_lock:
+            self.export_stats.steps_with_data += count
+
+    def _mark_payload_step_with_data_on_success(self, payload: BasePayload, count: int = 1):
+        payload.export_stats_step_with_data_on_success = count
 
     @classmethod
     def has_pre_made_export(cls, folder_path : str) -> bool:
@@ -146,6 +184,10 @@ class DatasetBuilder(ABC):
         p = self._update_pending_payload(i)
 
         ext = self._com_scorer.extract_selection(result, p)
+        if len(ext) != 0:
+            self._record_step_with_data(
+                getattr(p, "export_stats_step_with_data_on_success", 0)
+            )
 
         for data in ext:
             self.c_datas.put(data)
@@ -160,6 +202,7 @@ class DatasetBuilder(ABC):
 
     @abstractmethod
     def read(self, config : Dict):
+        self._reset_export_stats()
         self._com_scorer = self.COM_SCORER_CLS(config["task_description"])
 
         if config["mode"] == "single":
@@ -174,6 +217,10 @@ class DatasetBuilder(ABC):
             )
     
     def export(self, folder_path : str):
+        if self.EXPORT_STATS_ENABLED:
+            with open(os.path.join(folder_path, self.STATS_FILENAME), "w+") as f:
+                json.dump(self.export_stats.to_dict(), f, indent=2)
+
         if not self.c_datas.empty():  
             with open(os.path.join(folder_path,self.COMMANDER_DATA_FILENAME), "w+") as f:
                 f.write("[\n")
