@@ -9,8 +9,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 CORE_SRC = ROOT.parent / "magma-core-dev" / "src"
+SCENARIOS_SRC = ROOT.parent / "magma-scenarios-dev" / "src"
 
-for path in (SRC, CORE_SRC):
+for path in (SRC, CORE_SRC, SCENARIOS_SRC):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
