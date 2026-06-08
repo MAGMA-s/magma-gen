@@ -11,6 +11,23 @@ To use MAGMA-GEN, you will need to have magma-core, magma-scenarios, a magma-pla
 
 Installation, links and recommendation are provided here: [core installation](https://magma-rob.github.io/docs/installation)
 
+## Install from GitHub
+
+Install the latest code from `main`:
+
+```bash
+pip install "git+https://github.com/MAGMA-rob/magma-gen.git@main"
+```
+
+Install a pinned release tag:
+
+```bash
+pip install "git+https://github.com/MAGMA-rob/magma-gen.git@v0.1.0"
+```
+
+The `v0.1.0` package metadata installs the matching `magma-core` and `magma-scenarios`
+GitHub tags automatically.
+
 ---
 
 If you spot any documentation errors, problem in the code. Please contact me at `l.bernat@sileane.com`

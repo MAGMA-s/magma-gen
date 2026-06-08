@@ -7,7 +7,13 @@ version = "0.1.0"
 description = "MAGMA-GEN is a pipeline which allows to generate interaction-grounded data without human annotation for robotic tasks."
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = ["magma_core>=0.1.0","magma_scenarios>=0.1.0"]
+dependencies = [
+    "magma_core @ git+https://github.com/MAGMA-rob/magma-core.git@v0.1.0",
+    "magma_scenarios @ git+https://github.com/MAGMA-rob/magma-scenarios.git@v0.1.0",
+    "PyYAML",
+    "requests",
+    "torch",
+]
 
 [project.optional-dependencies]
 dev = ["pytest"]
@@ -15,6 +21,12 @@ dev = ["pytest"]
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"magma_gen" = ["*.json"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:launch_testing -p no:launch_ros"
