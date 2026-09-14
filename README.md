@@ -1,37 +1,75 @@
-# magma-gen
-This repository provides code for using MAGMA-GEN, a data generation pipeline for language-guided robotics without human data. 
+# MAGMA-GEN
 
-Its version correspond to the paper MAGMA-GEN (june version).
+Generate robotic interaction data through simulation with MAGMA. MAGMA-GEN
+coordinates an HTTP agent, task scenarios, and a motion planner, saves generation
+graphs, and provides an optional web viewer for live and saved runs.
 
-**COMPLETE DOCUMENTATION:** [here](https://magma-rob.github.io/docs/use-magma-gen/overview)
+**Version 2.0.0b1 is the first beta of v2.** APIs, configuration, and output formats
+may change before the stable release. End-to-end validation is still in progress.
 
----
+[Official documentation](https://magma-rob.github.io/docs/intro) ·
+[Report an issue](https://github.com/MAGMA-rob/magma-gen/issues)
 
-To use MAGMA-GEN, you will need to have magma-core, magma-scenarios, a magma-planner service and a magma-agent service. For services, we provide some default implementation that can be used as it is.
+## Installation
 
-Installation, links and recommendation are provided here: [core installation](https://magma-rob.github.io/docs/installation)
+Python 3.12 is required. Simulation installation has been checked on Linux x86_64.
+GPU rendering also requires compatible system drivers.
 
-## Install from GitHub
-
-Install the latest code from `main`:
-
-```bash
-pip install "git+https://github.com/MAGMA-rob/magma-core.git@main"
-pip install -e ../magma-scenarios-dev
-pip install "git+https://github.com/MAGMA-rob/magma-gen.git@main"
-```
-
-Install a pinned release tag:
+Install the beta with the web viewer:
 
 ```bash
-pip install "git+https://github.com/MAGMA-rob/magma-core.git@v0.1.0"
-pip install -e ../magma-scenarios-dev
-pip install "git+https://github.com/MAGMA-rob/magma-gen.git@v0.1.0"
+python -m pip install "magma_gen[gui]==2.0.0b1"
 ```
 
-`magma-scenarios` is expected to be installed from source, usually in editable mode, so
-local scenario changes are immediately visible to MAGMA-GEN.
+For generation without the viewer dependencies:
 
----
+```bash
+python -m pip install "magma_gen==2.0.0b1"
+```
 
-If you spot any documentation errors, problem in the code. Please contact me at `l.bernat@sileane.com`
+Both install `magma_core[simulation]>=2.0.0b1,<3.0.0` and
+`magma_scenarios>=2.0.0,<3.0.0`, along with their Python dependencies. The viewer
+is included in the package; users do not need Node.js to run it.
+
+The version is pinned explicitly because this is a prerelease. To request the
+latest available version, including prereleases, use
+`python -m pip install --upgrade --pre "magma_gen[gui]"`.
+
+## Usage
+
+Start a compatible agent and motion planner separately, then configure their
+addresses and any required language-model backends. Installing MAGMA-GEN does
+not start these services or install model weights.
+
+```bash
+magma-gen run --help
+magma-gen batch --help
+magma-gen export --help
+```
+
+To browse live or saved generations:
+
+```bash
+magma-gen viewer --output-dir ./output
+```
+
+Open `http://127.0.0.1:8900`. Dataset export requires the selected agent's export
+plugin to be installed in the same Python environment as MAGMA-GEN.
+
+See the [official documentation](https://magma-rob.github.io/docs/intro) for
+configuration, generation examples, agent setup, and custom scenario packages.
+
+## Install from source
+
+Install this release from GitHub, with the viewer:
+
+```bash
+python -m pip install "magma_gen[gui] @ git+https://github.com/MAGMA-rob/magma-gen.git@v2.0.0b1"
+```
+
+This uses the tagged source and resolves its dependencies from PyPI. For local
+Python development, clone the repository and run `python -m pip install -e ".[gui]"`.
+
+## License
+
+[BSD 2-Clause](https://github.com/MAGMA-rob/magma-gen/blob/main/LICENSE).

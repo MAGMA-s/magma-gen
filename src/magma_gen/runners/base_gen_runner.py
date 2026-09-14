@@ -1,29 +1,36 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
-
+from dataclasses import asdict
+from pathlib import Path
+from magma_core.protocol.agent_coaching import CoachingSessionConfig
+from magma_core.workers.coaching_logs import CoachingLogWriter
 from abc import ABC, abstractmethod
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Type
 import os, json, logging, time, random
-from collections import defaultdict
+from uuid import uuid4
+import requests
 
-from ..data_generator.data_graph import NodeResult
-from ..data_generator.managers import CoachingManager, BaseCounterManager, BaseGraphManager, BaseNodeEndManager
+from magma_core.simulation.envs import DefaultEnv
+from magma_core.configs import MAGMAConfig
+from magma_core.simulation.skills import (
+    BaseSkill,
+    SkillDeferredInputResult,
+    SkillExecutionResult,
+    SkillStatusResult,
+)
+from magma_core.workers import HumanCoachingWorker, LMWorkerPool, PayloadWorker
+
 from magma_gen.executor import ToolsGenExecutor
-from ..data_generator.managers import BaseAgentManager
+from magma_gen.graph import NodeResult
+from magma_gen.managers import BaseCounterManager, GraphManager, NodeEndManager
+from magma_gen.managers.coaching import CoachingManager
+from magma_gen.agents.base import BaseAgentManager
+from magma_gen.coaching.remote import RemoteCoaching
+from magma_core.protocol.agent import AgentInfo
+from magma_gen.observation import GraphObserver
 from .logger import setup_logging
-# Specific
-from ..data_generator.managers.dual_agent import DualAgentManager, DualGraphManager, DualNodeEndManager
-from ..data_generator.managers.single_agent import SingleAgentManager, SingleGraphManager, SingleNodeEndManager
+from .progress_reporter import GenerationProgressReporter
 from ..task_generator import TaskGenerator
-
-from magma_core.base.envs import DefaultEnv
-from magma_core.configs import BackendConfig, MAGMAConfig
-from magma_core.workers import LMWorkerPool
-from magma_core.base.data_structures import CommanderAnswer
-
-
-def _build_submit_worker(backends: Dict[str, BackendConfig]) -> LMWorkerPool:
-    return LMWorkerPool(backends)
 
 
 class GenerationRunner(ABC):
@@ -32,8 +39,8 @@ class GenerationRunner(ABC):
 
     # Managers
     agent_manager : BaseAgentManager
-    data_manager : BaseGraphManager
-    node_end_manager : BaseNodeEndManager
+    data_manager : GraphManager
+    node_end_manager : NodeEndManager
     coaching_manager : Optional[CoachingManager]
     counter_manager : BaseCounterManager
 
@@ -41,136 +48,222 @@ class GenerationRunner(ABC):
     task_generator : TaskGenerator
 
     _env_ref : DefaultEnv
-    _model_infos : Dict
-
     _task_description : Dict # The current task description
 
     output_path : str
     logger : logging.Logger
     progress_logger : logging.Logger
+    progress_reporter : GenerationProgressReporter
 
     def __init__(
         self,
         config : MAGMAConfig,
         output_folder : str,
         open_gui : bool = False,
-        max_total_target_steps : Optional[int] = None,
+        max_total_target_tool_calls: Optional[int] = None,
+        skill_types: Optional[List[Type[BaseSkill]]] = None,
+        judge: bool = True,
+        observer: GraphObserver | None = None,
+        run_metadata: dict | None = None,
     ) -> None:
         super().__init__()
-        
-        config.verify()
+        self.observer = observer
+        self.run_metadata = run_metadata or {"run_id": str(uuid4())}
+        self._ended = False
+
+        config.verify(accept_no_backend=not judge)
+        try:
+            response = requests.get(
+                f"{config.magma_agent_address.rstrip('/')}/v1/info",
+                timeout=10,
+            )
+            response.raise_for_status()
+            agent_infos = response.json()
+        except (requests.RequestException, ValueError) as error:
+            raise RuntimeError(
+                f"Impossible to retrieve agent information from "
+                f"{config.magma_agent_address!r}: {error}"
+            ) from error
+
+        if not isinstance(agent_infos, dict):
+            raise RuntimeError(
+                f"Agent information from {config.magma_agent_address!r} must be a JSON object."
+            )
+
+        if agent_infos.get("human") and (
+            config.coaching.enabled or config.generate["nb_branch"] > 1
+        ):
+            raise ValueError(
+                "A human agent requires coaching=False and nb_branch=1."
+            )
+
+        self.config = config
+        if not hasattr(self, "scenario_id"):
+            self.scenario_id = "unknown"
         self.generation_seed = config.generate.get("seed", None)
         if self.generation_seed is not None:
             random.seed(self.generation_seed)
 
-        dual_mode = config.generate["mode"] == "dual"
+        info = AgentInfo.model_validate(agent_infos)
+        self.agent_info = info
+        if info.protocol_version != "2.0":
+            raise ValueError("Generation requires agent HTTP protocol 2.0")
+        self.coaching_log_writer = CoachingLogWriter(Path(output_folder) / "_coaching_logs")
+        remote: RemoteCoaching | None = None
+        if config.coaching.enabled and info.specialized_coaching:
+            if info.coaching_session_version != "1":
+                raise ValueError("Agent coaching requires session protocol 1; upgrade magma_core and the agent together")
+            session_config = CoachingSessionConfig.model_validate({
+                "backends": {name: asdict(backend) for name, backend in config.backends.items()},
+                "provider": config.coaching.provider,
+                "endpoint": config.coaching.endpoint,
+                "connect_timeout": config.coaching.connect_timeout,
+                "capture_logs": True,
+            })
+            remote = RemoteCoaching(config.magma_agent_address, info.specialized_coaching,
+                                    self.run_metadata["run_id"], session_config, self.coaching_log_writer)
+        try:
+            self.remote_coaching = remote
+            setup_logging("output/debug.log", level=logging.DEBUG)
+            self.logger = logging.getLogger("RUNNER")
+            self.progress_logger = logging.getLogger("PROGRESS")
+            if config.coaching.enabled and not info.specialized_coaching:
+                self.logger.warning("Specialized coaching unavailable for %s: %s", info.agent_id,
+                                    info.coaching_unavailable_reason or "No specialized corrections advertised")
 
-        if dual_mode:
-            AgentCLS, GraphCLS, EndCLS = DualAgentManager, DualGraphManager, DualNodeEndManager
-        else:
-            AgentCLS, GraphCLS, EndCLS = SingleAgentManager, SingleGraphManager, SingleNodeEndManager
+            self.task_generator = TaskGenerator(max_total_target_tool_calls) if max_total_target_tool_calls else TaskGenerator()
 
-        setup_logging("output/debug.log", level=logging.DEBUG)
-        self.logger = logging.getLogger("RUNNER")
-        self.progress_logger = logging.getLogger("PROGRESS")
+            endpoints = [backend.endpoint for backend in config.backends.values()]
+            if len(endpoints) == 1:
+                self.progress_logger.info(
+                    "RUN | worker=%s | mode=%s | branches=%d | max_launch_per_stage=%d",
+                    endpoints[0],
+                    info.agent_id,
+                    config.generate["nb_branch"],
+                    config.generate["max_start_per_stage"],
+                )
+            else:
+                self.progress_logger.info(
+                    "RUN | worker=%s | backends=%d | mode=%s | branches=%d | max_launch_per_stage=%d",
+                    endpoints,
+                    len(endpoints),
+                    info.agent_id,
+                    config.generate["nb_branch"],
+                    config.generate["max_start_per_stage"],
+                )
+            general_worker = LMWorkerPool(config.backends, log_sink=self.coaching_log_writer) if config.backends else None
+            self.general_worker = general_worker
+            coaching_worker: Optional[PayloadWorker] = general_worker
+            if config.coaching.enabled and config.coaching.provider == "human":
+                coaching_worker = HumanCoachingWorker(
+                    endpoint=config.coaching.endpoint or "",
+                    connect_timeout=config.coaching.connect_timeout,
+                    log_sink=self.coaching_log_writer,
+                )
 
-        self.task_generator = TaskGenerator(
-            max_total_target_steps=15 if max_total_target_steps is None else max_total_target_steps
-        )
+            self.coaching_worker = coaching_worker
 
-        endpoints = [backend.endpoint for backend in config.backends.values()]
-        if len(endpoints) == 1:
-            self.progress_logger.info(
-                "RUN | worker=%s | mode=%s | branches=%d | max_launch_per_stage=%d",
-                endpoints[0],
-                config.generate["mode"],
-                config.generate["nb_branch"],
-                config.generate["max_start_per_stage"],
+            self.counter_manager = BaseCounterManager.create(
+                nb_branch=config.generate["nb_branch"],
+                max_launch=config.generate["max_start_per_stage"],
             )
-        else:
-            self.progress_logger.info(
-                "RUN | worker=%s | backends=%d | mode=%s | branches=%d | max_launch_per_stage=%d",
-                endpoints,
-                len(endpoints),
-                config.generate["mode"],
-                config.generate["nb_branch"],
-                config.generate["max_start_per_stage"],
+            self.data_manager = GraphManager(
+                counter_manager=self.counter_manager,
+                ollama_worker=general_worker,
+                observer=observer
             )
-        worker = _build_submit_worker(config.backends)
+            if config.coaching.enabled:
+                self.progress_logger.info("Starting Coaching Manager")
+                self.coaching_manager = CoachingManager(
+                    ollama_worker=coaching_worker,
+                    remote=remote,
+                    coaching_resume=info.coaching_resume,
+                    examples_config=config.coaching.examples,
+                    provider=config.coaching.provider,
+                    agent_type=info.agent_id,
+                )
+                self.counter_manager.set_coaching_success_callback(
+                    self.coaching_manager.example_registry.register_successful_attempts
+                )
+            else:
+                self.progress_logger.info("Coaching Deactivated")
+                self.coaching_manager = None
 
-        self.counter_manager = BaseCounterManager.create(
-            nb_branch=config.generate["nb_branch"],
-            max_launch=config.generate["max_start_per_stage"],
-            dual_mode=dual_mode
-        )
-        self.data_manager = GraphCLS(
-            counter_manager=self.counter_manager,
-            ollama_worker=worker,
-            max_history_length=config.generate["history_length"]
-        )
-        if config.generate["coaching"]:
-            self.progress_logger.info("Starting Coaching Manager")
-            self.coaching_manager = CoachingManager(ollama_worker=worker)
-        else:
-            self.progress_logger.info("Coaching Deactivated")
-            self.coaching_manager = None
+            self.node_end_manager = NodeEndManager(
+                ollama_worker=general_worker,
+                graph_manager=self.data_manager,
+                coaching_manager=self.coaching_manager, #could be none to deactivate coaching
+                counter_manager=self.counter_manager
+            )
+            self.tools_executor = ToolsGenExecutor(
+                nb_env = config.generate["nb_env"],
+                planner_endpoint= config.magma_planner_address,
+                ollama_worker=general_worker,
+                gui=open_gui,
+                randomized= config.generate["randomized"],
+                random_seed=self.generation_seed,
+                judge=judge,
+            )
 
-        self.node_end_manager = EndCLS(
-            ollama_worker=worker,
-            graph_manager=self.data_manager,
-            coaching_manager=self.coaching_manager, #could be none to deactivate coaching
-            counter_manager=self.counter_manager
-        )
-        self.tools_executor = ToolsGenExecutor(
-            nb_env = config.generate["nb_env"],
-            planner_endpoint= config.magma_planner_address,
-            ollama_worker=worker,
-            gui=open_gui,
-            randomized= config.generate["randomized"],
-            random_seed=self.generation_seed,
-        )
-    
-        self.agent_manager = AgentCLS(
-            number_of_branch = config.generate["nb_branch"],
-            server_address = config.magma_agent_address,
-            tool_executor=self.tools_executor,
-            graph_manager=self.data_manager,
-            node_end_manager=self.node_end_manager,
-            max_update_size= config.generate["nb_max_update"],
-        )
+            self.agent_manager = BaseAgentManager(
+                number_of_branch = config.generate["nb_branch"],
+                server_address = config.magma_agent_address,
+                graph_manager=self.data_manager,
+                node_end_manager=self.node_end_manager,
+                max_update_size= config.generate["nb_max_update"],
+                skill_types=skill_types,
+            )
 
-        self.output_path = output_folder
-        self.stall_timeout_s = self._read_float_env("MAGMA_GEN_STALL_TIMEOUT_SECONDS", 600.0)
-        self.stall_warning_interval_s = self._read_float_env(
-            "MAGMA_GEN_STALL_WARNING_INTERVAL_SECONDS",
-            120.0,
-        )
-
-        self._model_infos = self.agent_manager.send_to_container({},mode="get_infos")
-        # model_infos = {"debug":"debug"}
-        if not self._model_infos:
-            raise ValueError("Impossible to get the model infos from the magma_agent. Is the container running?")
+            self.output_path = output_folder
+            self.progress_reporter = GenerationProgressReporter(
+                data_manager=self.data_manager,
+                node_end_manager=self.node_end_manager,
+                counter_manager=self.counter_manager,
+                coaching_manager=self.coaching_manager,
+            )
+        except BaseException:
+            # Construction can fail before the caller receives a runner to close.
+            if remote is not None:
+                try:
+                    remote.close()
+                except Exception:
+                    logging.getLogger("RUNNER").exception(
+                        "Unable to close remote coaching after initialization failed"
+                    )
+            raise
 
     @abstractmethod
     def run(self):
         raise NotImplementedError()
 
-    def _single_task_run(self, c_path : str, m_path : str) -> NodeResult:
-        o = self.tools_executor.get_env_options(0)
+    def _single_task_run(self, output_path: str) -> NodeResult:
+        self.agent_manager.skill_manager.build_api(self.tools_executor)
+        o = self.tools_executor.get_env_options()
 
         self._task_description = self.tools_executor.get_loaded_task_descriptions()
-        self._log_task_overview()
+        if self.observer is not None:
+            self.observer.stages(self._task_description["stages_description"])
+        self.progress_reporter.log_task_overview(
+            self.tools_executor.task_ref,
+            self._task_description,
+        )
 
         if self.coaching_manager is not None:
-            self.coaching_manager.set_descriptions(self._task_description, self.tools_executor.get_tools())
+            self.coaching_manager.set_descriptions(
+                self._task_description,
+                self.agent_manager.skill_manager.get_api(),
+                scenario_id=self.scenario_id,
+            )
 
-        obs, _ = self._env_ref.reset(seed=0,options=o)
-        situation = self.tools_executor.get_init_situation(0)
+        obs, _ = self.tools_executor.reset_environment(
+            o,
+            seed=0,
+            reconfigure=False,
+        )
+        situation = self.tools_executor.get_init_situation()
 
         self.agent_manager.start(situation)
 
-        update_waiting_env = False
-        tool_calls = {}
         last_progress_log = time.time()
         progress_log_interval = 30.0
         last_progress_at = time.time()
@@ -178,250 +271,180 @@ class GenerationRunner(ABC):
         last_watchdog_log_at = last_progress_at
 
         self.progress_logger.info("RUN | generation_started")
-        if self.stall_timeout_s > 0:
-            self.progress_logger.info(
-                "RUN | stall_watchdog=enabled | timeout_seconds=%.1f | warning_interval_seconds=%.1f",
-                self.stall_timeout_s,
-                self.stall_warning_interval_s,
-            )
+        self.progress_reporter.log_stall_watchdog_enabled()
         try:
             while True:
-                if update_waiting_env:
-                    if self.tools_executor._gui:
-                        self._env_ref.render_human()
-
-                    self.tools_executor.compute_actions(
-                        tools_call=tool_calls,
-                    )
-                    update_waiting_env = False
-                    tool_calls = {}
-
+                if self.observer is not None:
+                    self.observer.tick()
                 action = self.tools_executor.step() # this will return the action to take for each env
                 obs, _, _, _, _ = self._env_ref.step(action)
-                
+
                 tools_ended = self.tools_executor.verif_ended_tool(obs)
-                if tools_ended is not None and len(tools_ended) > 0:
-                    for node_id, tool_status in list(tools_ended.items()):
-                        out = self.node_end_manager.node_ended(node_id,tool_status)
-                        update_waiting_env = True
-                    self._log_grouped_completion_events()
-                    last_progress_at = time.time()
-                    last_progress_reason = f"tools_ended:{len(tools_ended)}"
-                    last_watchdog_log_at = last_progress_at
-                else:
+                # tools_ended may contains a dict with node_id and the tool status associated
+                # with the end of the execution
+
+                skill_tick = self.agent_manager.skill_manager.tick(tools_ended)
+                has_exe = skill_tick.has_execution()
+                has_end = skill_tick.has_ended_status()
+                has_deferred_input = any(
+                    isinstance(result, SkillDeferredInputResult)
+                    for result in skill_tick.results.values()
+                )
+
+                for node_id, result in skill_tick.results.items():
+                    if node_id not in tools_ended:
+                        self.tools_executor.alias_node_state(
+                            result.environment_source_node_id,
+                            node_id,
+                        )
+
+                if not has_exe and not has_end and not has_deferred_input:
                     if not self.keep_alive():
                         break
 
+                if has_exe:
+                    # Send Valid Request to the executor
+                    requests = {}
+                    for node_id, result in skill_tick.results.items():
+                        if not isinstance(result, SkillExecutionResult):
+                            continue
+                        requests[node_id] = result.request
+                        self.data_manager.get_running_node(
+                            node_id
+                        ).set_executed_answer(result.executed_answer)
+                    self.tools_executor.compute_actions(
+                        tools_call=requests,
+                    )
+
+                    last_progress_at = time.time()
+                    last_progress_reason = f"model_actions:{len(requests)}"
+                    last_watchdog_log_at = last_progress_at
+
+                if has_end:
+                    # Process node execution
+                    status_results = {
+                        node_id: result.status_event
+                        for node_id, result in skill_tick.results.items()
+                        if isinstance(result, SkillStatusResult)
+                    }
+                    for node_id, status_event in status_results.items():
+                        self.node_end_manager.node_ended(node_id, status_event)
+
+                    self.progress_reporter.log_grouped_completion_events()
+                    last_progress_at = time.time()
+                    last_progress_reason = f"tools_ended:{len(status_results)}"
+                    last_watchdog_log_at = last_progress_at
+
+                if has_deferred_input:
+                    deferred_results = {
+                        node_id: result.deferred_input
+                        for node_id, result in skill_tick.results.items()
+                        if isinstance(result, SkillDeferredInputResult)
+                    }
+                    for node_id, transition in deferred_results.items():
+                        self.node_end_manager.publish_deferred_input(
+                            node_id,
+                            transition,
+                        )
+                    last_progress_at = time.time()
+                    last_progress_reason = (
+                        f"deferred_inputs:{len(deferred_results)}"
+                    )
+                    last_watchdog_log_at = last_progress_at
+
                 if self.coaching_manager is not None and self.coaching_manager.has_pending_answer():
+                    # If there is coaching answer that are waiting we reinject them into the agent
                     coaching_hints = self.coaching_manager.get_recent_coaching()
-                    self.node_end_manager.add_coaching_nodes(coaching_hints)
+                    self.agent_manager.add_coaching_nodes(coaching_hints)
                     if coaching_hints:
                         last_progress_at = time.time()
                         last_progress_reason = f"coaching_answers:{len(coaching_hints)}"
                         last_watchdog_log_at = last_progress_at
 
-                tool_calls = self.agent_manager.get_next_actions()
-                # print(manager.running[0:10])
-                
-                if tool_calls:
-                    # tool_calls = self._build_debug_tool_call({"default_system":{"press_button"}})
-                    update_waiting_env = True
-                    last_progress_at = time.time()
-                    last_progress_reason = f"model_actions:{len(tool_calls)}"
-                    last_watchdog_log_at = last_progress_at
-
                 now = time.time()
                 if now - last_progress_log >= progress_log_interval:
-                    self.progress_logger.info(
-                        "STATUS | %s",
-                        self.counter_manager.format_all_stage_progress(
-                            len(self._task_description["stages_description"]),
-                            active_only=True,
-                        ),
-                    )
+                    self.progress_reporter.log_status(self._task_description)
                     last_progress_log = now
 
-                should_stop, last_watchdog_log_at = self._check_stall_watchdog(
+                should_stop, last_watchdog_log_at = self.progress_reporter.check_stall_watchdog(
                     now=now,
                     last_progress_at=last_progress_at,
                     last_progress_reason=last_progress_reason,
                     last_watchdog_log_at=last_watchdog_log_at,
+                    task_description=self._task_description,
                 )
                 if should_stop:
                     break
 
                 if self.tools_executor._gui:
-                    self._env_ref.render_human()
+                    self._env_ref.unwrapped.render_human()
         except KeyboardInterrupt as e:
             self.progress_logger.info("EXIT | interrupted_by_user")
 
-        return self.export(c_path,m_path)
+        return self.export(output_path)
 
-    @staticmethod
-    def _read_float_env(name: str, default: float) -> float:
-        raw_value = os.environ.get(name)
-        if raw_value is None:
-            return default
-        try:
-            return float(raw_value)
-        except ValueError:
-            logging.getLogger("RUNNER").warning(
-                "Ignoring invalid %s=%r; using %.1f",
-                name,
-                raw_value,
-                default,
-            )
-            return default
+    def export(self, path: str) -> NodeResult:
+        os.makedirs(path, exist_ok=True)
 
-    def _log_task_overview(self):
-        task_ref = self.tools_executor.task_ref
-        total_stages = len(task_ref.stages)
-
-        self.progress_logger.info(
-            "RUN | task=%s | env=%s | total_stages=%d",
-            task_ref.name,
-            task_ref.env_id,
-            total_stages,
-        )
-
-        self.logger.info(
-            "Task overview name=%s class=%s env=%s total_stages=%d difficulty=%s",
-            task_ref.name,
-            task_ref.__class__.__name__,
-            task_ref.env_id,
-            total_stages,
-            task_ref.approximal_difficulty,
-        )
-        self.logger.info(
-            "Task description: %s",
-            self._task_description.get("task_description", ""),
-        )
-
-        for stage_id, stage in enumerate(task_ref.stages):
-            stage_description = self._task_description["stages_description"][stage_id]
-            instruction = stage_description.get("instruction", "")
-            if len(instruction) > 180:
-                instruction = instruction[:177] + "..."
-
-            composite_children = []
-            if hasattr(stage, "stages"):
-                composite_children = [
-                    child.stage.__class__.__name__ if hasattr(child, "stage") else child.__class__.__name__
-                    for child in getattr(stage, "stages")
-                ]
-
-            self.logger.info(
-                (
-                    "Stage overview id=%d class=%s instruction_class=%s empty_instruction=%s "
-                    "text_only=%s composite=%s target_steps=%s acceptance_steps=%s "
-                    "goal=%s instruction=%s composite_children=%s"
-                ),
-                stage_id,
-                stage.__class__.__name__,
-                stage.situation.instruction.__class__.__name__,
-                stage_description.get("empty_instruction"),
-                stage_description.get("text_only"),
-                len(stage_description.get("composite", [])) > 0,
-                getattr(stage, "target_steps", None),
-                getattr(stage, "acceptance_steps", None),
-                stage_description.get("goal_description", ""),
-                instruction,
-                composite_children,
-            )
-
-    def _log_grouped_completion_events(self):
-        completion_events = self.node_end_manager.pop_completion_events()
-        if len(completion_events) == 0:
-            return
-
-        grouped_events: Dict[tuple[int, str], list[int]] = defaultdict(list)
-        for event in completion_events:
-            grouped_events[(event.stage_id, event.route)].append(event.node_id)
-
-        for (stage_id, route), node_ids in sorted(grouped_events.items()):
-            self.progress_logger.info(
-                "DONE | stage=%d | route=%s | nodes=%s",
-                stage_id,
-                route,
-                node_ids,
-            )
-
-    def _build_liveness_snapshot(self) -> str:
-        graph_snapshot = self.data_manager.format_debug_snapshot()
-        end_snapshot = self.node_end_manager.format_debug_snapshot()
-        if self.coaching_manager is None:
-            coaching_snapshot = "coaching=disabled"
-        else:
-            coaching_snapshot = self.coaching_manager.format_debug_snapshot()
-        counter_snapshot = self.counter_manager.format_all_stage_progress(
-            len(self._task_description["stages_description"]),
-            active_only=True,
-        )
-        return (
-            f"{graph_snapshot} | {coaching_snapshot} | {end_snapshot} | "
-            f"counter={counter_snapshot}"
-        )
-
-    def _check_stall_watchdog(
-        self,
-        *,
-        now: float,
-        last_progress_at: float,
-        last_progress_reason: str,
-        last_watchdog_log_at: float,
-    ) -> tuple[bool, float]:
-        if self.stall_timeout_s <= 0:
-            return False, last_watchdog_log_at
-
-        idle_seconds = now - last_progress_at
-        if idle_seconds >= self.stall_timeout_s:
-            self.progress_logger.warning(
-                "EXIT | reason=stalled_no_progress | idle_seconds=%.1f | last_progress=%s | %s",
-                idle_seconds,
-                last_progress_reason,
-                self._build_liveness_snapshot(),
-            )
-            return True, now
-
-        if (
-            self.stall_warning_interval_s > 0
-            and idle_seconds >= self.stall_warning_interval_s
-            and now - last_watchdog_log_at >= self.stall_warning_interval_s
-        ):
-            self.progress_logger.warning(
-                "WATCHDOG | no_progress | idle_seconds=%.1f | last_progress=%s | %s",
-                idle_seconds,
-                last_progress_reason,
-                self._build_liveness_snapshot(),
-            )
-            return False, now
-
-        return False, last_watchdog_log_at
-    
-    def export(self, c_path : str, m_path : str) -> NodeResult:
-        
         headers = {
-            "tools" : self.tools_executor.get_tools(),
-            "env_options" : self.tools_executor.get_env_options(0),
-            "commander_folder" : c_path,
-            "task_description" : self._task_description
+            "generator_version": "2.0.0",
+            **self.run_metadata,
+            "schema_version": "2.0",
+            "export_complete": False,
+            "agent_id": self.agent_info.agent_id,
+            "agent_version": self.agent_info.agent_version,
+            "roots": [node.storage_id for node in self.data_manager.root_nodes],
+            "env_options" : self.tools_executor.get_env_options(),
+            "data_folder" : path,
+            "task_description" : self._task_description,
+            "error_statistics": self.tools_executor.get_error_statistics(),
         }
+        temporary = os.path.join(path, "config.json.tmp")
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(headers, file, indent=2)
+        os.replace(temporary, os.path.join(path, "config.json"))
+        result = self.data_manager.export(path)
+        headers["export_complete"] = True
+        temporary = os.path.join(path, "config.json.tmp")
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(headers, file, indent=2)
+        os.replace(temporary, os.path.join(path, "config.json"))
+        return result
 
-        if self.counter_manager.DUAL_MODE:
-            headers["mode"] = "dual"
-            headers["memorizer_folder"] = m_path
-        else:
-            headers["mode"] = "single" 
 
-        with open(os.path.join(self.output_path, "config.json"), "w+") as f:
-            json.dump(headers, f, indent=2)
 
-        return self.data_manager.export(c_path,m_path)
-
-    
-    def end_process(self):
+    def end_process(self) -> None:
         """Launch the end process Stopping all threads."""
-        self._env_ref.close()
+        if self._ended:
+            return
+        self._ended = True
+        self.agent_manager.stop_requested.set()
+        if self.remote_coaching is not None:
+            try:
+                self.remote_coaching.close()
+            except Exception:
+                # Report cleanup failures without hiding the generation error.
+                self.logger.exception("Unable to close remote coaching session during shutdown")
+        self.agent_manager.thread_running = False
+        self.data_manager.thread_running = False
+        self.counter_manager.trajectory_available.set()
+        if self.coaching_manager is not None:
+            self.coaching_manager.thread_running = False
+            with self.coaching_manager.shared_state.dispatch_condition:
+                self.coaching_manager.shared_state.dispatch_condition.notify_all()
+        for manager in (self.agent_manager, self.data_manager, self.coaching_manager):
+            if manager is not None and manager.thread.is_alive():
+                manager.thread.join(timeout=1.0)
+        if self.general_worker is not None:
+            self.general_worker.close()
+        if isinstance(self.coaching_worker, HumanCoachingWorker):
+            self.coaching_worker.close()
+        if self.observer is not None:
+            self.observer.finish()
+        if hasattr(self, "_env_ref"):
+            self._env_ref.close()
+        if self.coaching_manager is not None:
+            self.coaching_manager.example_registry.clear_pending()
         # Stop the thread
         self.agent_manager.thread_running = False
 
@@ -430,12 +453,15 @@ class GenerationRunner(ABC):
         Return True if we need to keep all the managers alive to finish the task
         """
 
-        # Verify that dual agent is still running
+        if self.coaching_manager is not None:
+            self.coaching_manager.raise_if_failed()
+
+        # Verify that the agent thread is still running
         if not self.agent_manager.still_running():
             self.progress_logger.info("EXIT | reason=agent_manager_stopped")
             return False
-        
-        # graph + (dual agent - if the dual agent is doing an update we will see it here)
+
+        # graph + agent updates
         graph_updating = self.data_manager.keep_alive()
 
         if graph_updating:
@@ -443,11 +469,11 @@ class GenerationRunner(ABC):
 
         # coaching
         if self.coaching_manager is not None:
-            coaching = self.coaching_manager.is_coaching() or self.node_end_manager.has_coaching_pending()
+            coaching = self.coaching_manager.is_coaching() or self.agent_manager.has_coaching_pending()
             # There is one node in coaching or multiple node that are waiting to be coached or nodes waiting to be added to graph
             if coaching:
                 return True
-        
+
         # counter
         all_done = self.counter_manager.all_stage_done(len(self._task_description["stages_description"]))
 
@@ -459,7 +485,7 @@ class GenerationRunner(ABC):
                 ),
             )
             return False # All stages are completed
-        
+
         # verifying how long the graph has failed to fetch novel datas
         if self.data_manager.get_number_of_empty_get() > 3: # At least 30s without successfull get
             self.progress_logger.info(
@@ -469,10 +495,10 @@ class GenerationRunner(ABC):
                 ),
             )
             return False
-        
+
 
         return True
-    
+
     def reset_managers(self):
         """
         Reset all managers to start a new generation process
@@ -482,6 +508,3 @@ class GenerationRunner(ABC):
         self.counter_manager.reset()
         if self.coaching_manager is not None:
             self.coaching_manager.reset()
-
-    def _build_debug_tool_call(self, inp : Dict) -> Dict[int,CommanderAnswer]:
-        return {1 : CommanderAnswer("","",inp,0,0)}

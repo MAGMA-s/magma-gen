@@ -21,16 +21,20 @@ import sys
 from typing import Any, Iterable, List, Mapping, Optional, Sequence
 
 
+
 @dataclass
 class GenerationResult:
     index: int
     folder_name: str
+    target: str
+    target_type: str
     command: List[str]
     return_code: Optional[int]
     started_at: datetime
     ended_at: datetime
     log_path: Path
     error: Optional[str] = None
+    error_statistics: Optional[Mapping[str, Any]] = None
 
     @property
     def succeeded(self) -> bool:
@@ -86,8 +90,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "Examples:\n"
             "  python3 -m magma_gen.launch_many run -d scenario.task -x 5\n"
             "  python3 -m magma_gen.launch_many run -p scenario.preset -x 5\n"
-            "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --mode single -bi local\n"
-            "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --max_total_target_steps 12\n"
+            "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- -bi local\n"
+            "  python3 -m magma_gen.launch_many run -d scenario.task -x 5 -- --max_total_target_tool_calls 12\n"
             "  python3 -m magma_gen.launch_many --config batch_plan.json -- -c config.yaml"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -150,6 +154,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Stop launching new generations after the first failure.",
     )
+    parser.add_argument(
+        "--skills",
+        nargs="+",
+        default=None,
+        help="Scenario skills forwarded to every magma_gen.launch run.",
+    )
     args, launch_args = parser.parse_known_args(parser_argv)
     args.launch_args = [*launch_args, *explicit_launch_args]
     _validate_args(parser, args)
@@ -203,6 +213,7 @@ def build_launch_command(
     else:
         raise ValueError(f"Unsupported launch target type: {target_type}")
 
+    extra_args = list(extra_args)
     return [
         sys.executable,
         "-m",
@@ -352,9 +363,10 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         raise ValueError("blocks must contain at least one block")
 
     default_args = _string_list(defaults.get("args", []), "defaults.args")
-    default_max_total_target_steps = _get_optional_positive_int(
+    default_skills = _string_list(defaults.get("skills", []), "defaults.skills")
+    default_max_total_target_tool_calls = _get_optional_positive_int(
         defaults,
-        "max_total_target_steps",
+        "max_total_target_tool_calls",
         "defaults",
     )
     default_start_index = _get_non_negative_int(defaults, "start_index", 1, "defaults")
@@ -369,24 +381,30 @@ def parse_config_blocks(config_data: Any) -> List[BatchBlock]:
         context = f"blocks[{index}]"
         block = _ensure_mapping(raw_block, context)
         block_args = _string_list(block.get("args", []), f"{context}.args")
+        block_skills = _string_list(block.get("skills", default_skills), f"{context}.skills")
         separator = block.get("separator", default_separator)
         if not isinstance(separator, str):
             raise ValueError(f"{context}.separator must be a string")
-        max_total_target_steps = _get_optional_positive_int(
+        max_total_target_tool_calls = _get_optional_positive_int(
             block,
-            "max_total_target_steps",
+            "max_total_target_tool_calls",
             context,
         )
-        if max_total_target_steps is None:
-            max_total_target_steps = default_max_total_target_steps
+        if max_total_target_tool_calls is None:
+            max_total_target_tool_calls = default_max_total_target_tool_calls
         seed = _get_optional_non_negative_int(block, "seed", context)
         if seed is None:
             seed = default_seed
         target, target_type = _get_launch_target(block, context)
 
         args = [*default_args, *block_args]
-        if max_total_target_steps is not None:
-            args.extend(["--max_total_target_steps", str(max_total_target_steps)])
+        if max_total_target_tool_calls is not None:
+            args.extend([
+                "--max_total_target_tool_calls",
+                str(max_total_target_tool_calls),
+            ])
+        if block_skills:
+            args.extend(["--skills", *block_skills])
 
         parsed_blocks.append(
             BatchBlock(
@@ -429,6 +447,7 @@ def build_plans_from_blocks(blocks: Sequence[BatchBlock], global_args: Sequence[
 
 
 def build_single_batch_plans(args: argparse.Namespace) -> List[GenerationPlan]:
+    skill_args = [] if not args.skills else ["--skills", *args.skills]
     return [
         GenerationPlan(
             index=offset + 1,
@@ -439,7 +458,7 @@ def build_single_batch_plans(args: argparse.Namespace) -> List[GenerationPlan]:
             ),
             target=args.definition if args.definition is not None else args.preset,
             target_type="definition" if args.definition is not None else "preset",
-            extra_args=list(args.launch_args),
+            extra_args=[*skill_args, *args.launch_args],
         )
         for offset in range(args.count)
     ]
@@ -451,7 +470,11 @@ def build_generation_plans(args: argparse.Namespace) -> List[GenerationPlan]:
 
     config_data = load_config(args.config)
     blocks = parse_config_blocks(config_data)
-    return build_plans_from_blocks(blocks, args.launch_args)
+    skill_args = [] if not args.skills else ["--skills", *args.skills]
+    return build_plans_from_blocks(
+        blocks,
+        [*skill_args, *args.launch_args],
+    )
 
 
 def run_generation(
@@ -513,6 +536,8 @@ def run_generation(
         return GenerationResult(
             index=index,
             folder_name=folder_name,
+            target=target,
+            target_type=target_type,
             command=command,
             return_code=None,
             started_at=started_at,
@@ -521,14 +546,31 @@ def run_generation(
             error=error,
         )
 
+    error_statistics = None
+    generation_config_path = Path("output") / folder_name / "config.json"
+    if generation_config_path.exists():
+        try:
+            generation_config = _load_json_config(generation_config_path)
+            if isinstance(generation_config, Mapping):
+                raw_statistics = generation_config.get("error_statistics")
+                if isinstance(raw_statistics, Mapping):
+                    error_statistics = raw_statistics
+        except (OSError, json.JSONDecodeError) as exc:
+            print(
+                f"[BATCH] Could not read error statistics for {folder_name}: {exc}"
+            )
+
     return GenerationResult(
         index=index,
         folder_name=folder_name,
+        target=target,
+        target_type=target_type,
         command=command,
         return_code=return_code,
         started_at=started_at,
         ended_at=ended_at,
         log_path=log_path,
+        error_statistics=error_statistics,
     )
 
 
@@ -540,6 +582,17 @@ def print_summary(results: Sequence[GenerationResult]) -> None:
         detail = f"return_code={result.return_code}"
         if result.error is not None:
             detail = result.error
+        if result.error_statistics is not None:
+            sampled = result.error_statistics.get("sampled_error_count", 0)
+            applied = result.error_statistics.get("applied_injection_count", 0)
+            encountered = result.error_statistics.get(
+                "encountered_injection_error_count",
+                0,
+            )
+            detail += (
+                f", errors(sampled={sampled}, applied={applied}, "
+                f"encountered={encountered})"
+            )
         print(
             "[BATCH] "
             f"{result.index:>3} | {status:<6} | {result.folder_name} | "
@@ -548,6 +601,37 @@ def print_summary(results: Sequence[GenerationResult]) -> None:
 
     success_count = sum(1 for result in results if result.succeeded)
     print(f"[BATCH] {success_count}/{len(results)} generation(s) succeeded.")
+
+    statistics_by_target: Dict[str, List[Mapping[str, Any]]] = {}
+    for result in results:
+        if result.error_statistics is None:
+            continue
+        statistics_by_target.setdefault(result.target, []).append(
+            result.error_statistics
+        )
+
+    if statistics_by_target:
+        print("\n[BATCH] Error statistics by task")
+        print("[BATCH] ------------------------")
+        for target, statistics in statistics_by_target.items():
+            run_count = len(statistics)
+            sampled_total = sum(
+                int(item.get("sampled_error_count", 0)) for item in statistics
+            )
+            applied_total = sum(
+                int(item.get("applied_injection_count", 0)) for item in statistics
+            )
+            encountered_total = sum(
+                int(item.get("encountered_injection_error_count", 0))
+                for item in statistics
+            )
+            print(
+                f"[BATCH] {target} | runs={run_count} | "
+                f"sampled_avg={sampled_total / run_count:.2f} | "
+                f"applied_avg={applied_total / run_count:.2f} | "
+                f"encountered_avg={encountered_total / run_count:.2f} | "
+                f"encountered_total={encountered_total}"
+            )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

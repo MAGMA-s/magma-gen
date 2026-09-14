@@ -1,0 +1,3 @@
+recursive-include src/magma_gen_gui/static *
+recursive-include frontend *.json *.ts *.tsx *.css *.html
+prune frontend/node_modules

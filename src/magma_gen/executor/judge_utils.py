@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 import json
 
+from magma_core.domain import EmptyToolCall
+
 JUDGE_MAX_RETRIES = 2
 JUDGE_LOG_PREVIEW_CHARS = 500
 
@@ -66,7 +68,7 @@ def parse_judge_response(raw_response: Any) -> JudgeParseResult:
     )
 
 
-def build_judge_log_context(task_ref: Any, tool_infos: Any, raw_response: Any) -> JudgeLogContext:
+def build_judge_log_context(task_ref: Any, tool_infos: EmptyToolCall, raw_response: Any) -> JudgeLogContext:
     try:
         rule = task_ref.get_stage_rule(tool_infos.current_task_stage)
     except Exception as err:
@@ -80,7 +82,7 @@ def build_judge_log_context(task_ref: Any, tool_infos: Any, raw_response: Any) -
     )
 
 
-def log_judge_verdict(logger: Any, node_id: int, tool_infos: Any, result: JudgeParseResult) -> None:
+def log_judge_verdict(logger: Any, node_id: int, tool_infos: EmptyToolCall, result: JudgeParseResult) -> None:
     logger.info(
         (
             "Judge verdict node=%d stage=%d step=%d verdict=%s "
@@ -88,7 +90,7 @@ def log_judge_verdict(logger: Any, node_id: int, tool_infos: Any, result: JudgeP
         ),
         node_id,
         tool_infos.current_task_stage,
-        tool_infos.current_agent_step,
+        tool_infos.get_step_id(),
         result.verdict,
         result.response_format,
         preview_for_log(result.payload.get("explanation", "")),
@@ -98,7 +100,7 @@ def log_judge_verdict(logger: Any, node_id: int, tool_infos: Any, result: JudgeP
 def log_judge_retry(
     logger: Any,
     node_id: int,
-    tool_infos: Any,
+    tool_infos: EmptyToolCall,
     err: Exception,
     context: JudgeLogContext,
     *,
@@ -114,7 +116,7 @@ def log_judge_retry(
         ),
         node_id,
         tool_infos.current_task_stage,
-        tool_infos.current_agent_step,
+        tool_infos.get_step_id(),
         attempt,
         max_attempts,
         retry,
@@ -129,7 +131,7 @@ def log_judge_retry(
 def log_judge_final_failure(
     logger: Any,
     node_id: int,
-    tool_infos: Any,
+    tool_infos: EmptyToolCall,
     err: Exception,
     context: JudgeLogContext,
     *,
@@ -143,7 +145,7 @@ def log_judge_final_failure(
         ),
         node_id,
         tool_infos.current_task_stage,
-        tool_infos.current_agent_step,
+        tool_infos.get_step_id(),
         attempt,
         max_attempts,
         f"{err.__class__.__name__}: {err}",
@@ -168,16 +170,6 @@ def _parse_non_plain_json_response(
                 "code-fence body is also invalid: "
                 f"{fenced_error.msg} at char {fenced_error.pos}"
             ) from fenced_error
-
-    legacy_verdict = _parse_legacy_judge_verdict(raw_text)
-    if legacy_verdict is not None:
-        return (
-            {
-                "explanation": "legacy one-word judge response",
-                "verdict": legacy_verdict,
-            },
-            "legacy_good_bad",
-        )
 
     raise ValueError(
         f"invalid JSON response: {json_error.msg} at char {json_error.pos}"
@@ -211,15 +203,6 @@ def _strip_json_code_fence(text: str) -> Optional[str]:
     if lines[-1].strip() != "```":
         return None
     return "\n".join(lines[1:-1]).strip()
-
-
-def _parse_legacy_judge_verdict(text: str) -> Optional[bool]:
-    normalized = text.strip().strip("\"'").strip().rstrip(".").lower()
-    if normalized == "good":
-        return True
-    if normalized == "bad":
-        return False
-    return None
 
 
 def _coerce_judge_verdict(verdict_value: Any) -> Tuple[bool, Optional[str]]:

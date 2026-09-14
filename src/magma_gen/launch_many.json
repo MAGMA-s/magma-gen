@@ -1,74 +1,36 @@
 {
   "defaults": {
-    "args": [
-      "--mode",
-      "single"
-    ],
+    "args": [],
     "seed": 1,
-    "max_total_target_steps": 15,
-    "start_index": 2,
-    "width": 0,
+    "max_total_target_tool_calls": 40,
+    "start_index": 1,
+    "width": 3,
     "separator": "-"
   },
   "blocks": [
-    {
-      "name": "1branch-ws-simple",
-      "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 7,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "1branch-ws-forbid",
-      "definition": "warehouse_sorting.SimpleSortingDefinition",
-      "count": 8,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "1branch-ws-category",
-      "definition": "warehouse_sorting.SortingCategoryDefinition",
-      "count": 15,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "1branch-coffee",
-      "definition": "make_coffee.SimpleDefinition",
-      "count": 15,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "1branch-coffee-team",
-      "definition": "make_coffee.TeamDefinition",
-      "count": 15,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "1branch-delivery",
-      "definition": "delivery.EvolvingRecipeDefinition",
-      "count": 30,
-      "max_total_target_steps": 12
-    },
-    {
-      "name": "1branch-color-def",
-      "definition": "color_sorting.SortingDefinition",
-      "count": 25,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "1branch-color-clean",
-      "preset": "color_sorting.CleanTablePreset",
-      "count": 5
-    },
-    {
-      "name": "1branch-laundry",
-      "definition": "laundry.MainDefinition",
-      "count": 30,
-      "max_total_target_steps": 20
-    },
-    {
-      "name": "1branch-buttons",
-      "definition": "press_button.PressButtonDefinition",
-      "count": 30,
-      "max_total_target_steps": 20
-    }
+    {"name": "laundry-definition", "definition": "laundry.MainDefinition", "count": 30},
+    {"name": "make-coffee-simple-definition", "definition": "make_coffee.SimpleDefinition", "count": 25},
+    {"name": "press-button-definition", "definition": "press_button.Definition", "count": 30},
+    {"name": "table-cleaning-simple-definition", "definition": "table_cleaning.SimpleDefinition", "count": 30},
+    {"name": "warehouse-simple-definition", "definition": "warehouse_sorting.SimpleSortingDefinition", "count": 20},
+    {"name": "warehouse-interdictions-definition", "definition": "warehouse_sorting.SortingWithInterdictionsDefinition", "count": 10},
+    {"name": "warehouse-category-definition", "definition": "warehouse_sorting.SortingCategoryDefinition", "count": 20},
+    {"name": "color-sorting-definition", "definition": "color_sorting.SortingDefinition", "count": 30},
+    {"name": "delivery-box-definition", "definition": "delivery_box.MultiOrderDelivery", "count": 30},
+    {"name": "table-cleaning-advanced-definition", "definition": "table_cleaning.AdvancedDefinition", "count": 10},
+    {"name": "advanced-delivery-definition", "definition": "advanced_delivery.AdvancedDeliveryDefinition", "count": 10},
+    {"name": "bi-robot-sorting-definition", "definition": "bi_robot_sorting.BiRobotSortingDefinition", "count": 10},
+    {"name": "hall-sorting-definition", "definition": "hall_sorting.MainDefinition", "count": 10},
+    {"name": "make-coffee-team-definition", "definition": "make_coffee.TeamDefinition", "count": 25},
+    
+
+    {"name": "color-sorting-clean-preset", "preset": "color_sorting.CleanTablePreset", "count": 1},
+    {"name": "delivery-box-simple-preset", "preset": "delivery_box.SimplePreset", "count": 1},
+    {"name": "hall-sorting-balanced-preset", "preset": "hall_sorting.BalancedTypesByHall", "count": 1},
+    {"name": "laundry-compatible-preset", "preset": "laundry.LaundryCompatibleClothesPreset", "count": 1},
+    {"name": "make-coffee-constrained-preset", "preset": "make_coffee.ConstrainedPreset", "count": 1},
+    {"name": "press-button-ordered-preset", "preset": "press_button.ButtonPressOrdered", "count": 1},
+    {"name": "table-cleaning-simple-preset", "preset": "table_cleaning.SimpleCleanTable", "count": 1},
+    {"name": "warehouse-interrupt-preset", "preset": "warehouse_sorting.InterruptPreset", "count": 1}
   ]
 }

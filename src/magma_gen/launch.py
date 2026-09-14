@@ -4,10 +4,11 @@
 # Author : Loan BERNAT
 # BSD-2-Clause
 
-from .runners import GenerationTaskRunner, GenerationScenarioRunner
-
 import argparse
 import os
+import logging
+import sys
+from uuid import uuid4
 from pathlib import Path
 import shutil
 from typing import List, Optional
@@ -49,7 +50,7 @@ def parse_args():
         help="Custom output folder name"
     )
     parser.add_argument(
-        "--config_path", "-c",
+        '--config-path', '--config_path', "-c",
         type=str,
         default=None,
         help="Custom config to pass to MAGMA-GEN."
@@ -77,46 +78,71 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--nb_branch", '-n',
+        '--nb-branch', '--nb_branch', '-n',
         type=int,
         help="The number of branch for the generation."
     )
     parser.add_argument(
-        "--history_length", '-hl',
-        type=int,
-        help="The maximal number of history message for the commander. Works only in DUAL mode."
-    )
-    parser.add_argument(
-        "--mode", '-m',
-        choices=["dual","single"],
-        help="Select the mode between : dual and single."
-    )
-    parser.add_argument(
-        "--nb_env", '-nb',
+        '--nb-env', '--nb_env', '-nb',
         type=int,
         help="The number of maximum parrallel env to use to execute tools."
     )
     parser.add_argument(
-        "--no_coaching", '-nc',
+        '--no-coaching', '--no_coaching', '-nc',
         action="store_true",
         help="If specified it deactivates the coaching system."
     )
     parser.add_argument(
-        "--nb_max_update", "-nmu",
+        "--coaching-provider",
+        choices=["llm", "human"],
+        default=None,
+        help="Select whether coaching requests are handled by an LLM or MAGMA Coaching GUI.",
+    )
+    parser.add_argument(
+        "--coaching-endpoint",
+        default=None,
+        help="Base URL of MAGMA Coaching GUI when --coaching-provider=human.",
+    )
+    parser.add_argument(
+        "--register-successful-coaching",
+        action="store_true",
+        help="Persist up to five successful coaching cases per cache bucket.",
+    )
+    parser.add_argument(
+        "--use-coaching-examples",
+        action="store_true",
+        help="Select relevant validated cases for automatic diagnosis prompts.",
+    )
+    parser.add_argument(
+        "--coaching-examples-dir",
+        default=None,
+        help=(
+            "Root directory containing coaching_examples and "
+            "suboptimal_examples caches."
+        ),
+    )
+    parser.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="Disable answer verification and allow running without an active backend."
+    )
+    parser.add_argument(
+        '--nb-max-update', '--nb_max_update', "-nmu",
         type=int,
         help="The number of node that the manager will update simultaneously."
     )
     parser.add_argument(
-        "--max_launch_per_stage", "-ns",
+        '--max-launch-per-stage', '--max_launch_per_stage', "-ns",
         type=int,
         help="The maximal number of trajectory per stage to launch."
     )
     parser.add_argument(
-        "--max_total_target_steps",
-        "--max-total-target-steps",
+        '--max-total-target-tool-calls', '--max_total_target_tool_calls',
+        "--max-total-target-tool-calls",
+        "-t",
         type=_positive_int,
         default=None,
-        help="The target-step budget used by TaskGenerator when building dynamic task definitions.",
+        help="The target tool-call budget used when building dynamic task definitions.",
     )
     parser.add_argument(
         "--seed",
@@ -125,18 +151,24 @@ def parse_args():
         help="Seed used to make task creation and runtime randomization reproducible.",
     )
     parser.add_argument(
-        "--no_randomized", '-nr',
+        '--no-randomized', '--no_randomized', '-nr',
         action="store_true",
         help="If specified it won't randomize the task."
     )
     parser.add_argument(
-        "--backends_instance", '-bi',
+        "--skills",
+        nargs="+",
+        default=[],
+        help="Optional scenario skills to activate. Use 'all' to activate the complete scenario catalog.",
+    )
+    parser.add_argument(
+        '--backends-instance', '--backends_instance', '-bi',
         type=str,
         nargs="+",
         help="Which backend instances are set to active"
     )
     parser.add_argument(
-        "--magma_agent_address", '-mas',
+        '--magma-agent-address', '--magma_agent_address', '-mas',
         type=str,
         help="The address of the magma_agent server to use for this generation."
     )
@@ -145,6 +177,8 @@ def parse_args():
         action="store_true",
         help="If specified it opens a gui."
     )
+    if any(arg.split("=", 1)[0] in {"--viewer", "--viewer-port"} for arg in sys.argv[1:]):
+        parser.error("--viewer/--viewer-port were removed. Start magma-gen viewer separately.")
     args, unknown = parser.parse_known_args()
 
     # Parse extra --key value pairs
@@ -178,11 +212,7 @@ def build_generate_override_from_cli(args) -> dict:
     if args.nb_branch is not None:
         generate_override["nb_branch"] = args.nb_branch
 
-    if args.history_length is not None:
-        generate_override["history_length"] = args.history_length
 
-    if args.mode is not None:
-        generate_override["mode"] = args.mode
 
     if args.nb_env is not None:
         generate_override["nb_env"] = args.nb_env
@@ -200,9 +230,6 @@ def build_generate_override_from_cli(args) -> dict:
     # They default to False if not passed.
     # We only override if explicitly activated.
 
-    if args.no_coaching:
-        generate_override["coaching"] = False
-
     if args.no_randomized:
         generate_override["randomized"] = False
 
@@ -211,6 +238,25 @@ def build_generate_override_from_cli(args) -> dict:
 
     if generate_override:
         override_dict["generate"] = generate_override
+
+    coaching_override = {}
+    if args.no_coaching or args.no_judge:
+        coaching_override["enabled"] = False
+    if getattr(args, "coaching_provider", None) is not None:
+        coaching_override["provider"] = args.coaching_provider
+    if getattr(args, "coaching_endpoint", None) is not None:
+        coaching_override["endpoint"] = args.coaching_endpoint
+    examples_override = {}
+    if getattr(args, "register_successful_coaching", False):
+        examples_override["register_successful"] = True
+    if getattr(args, "use_coaching_examples", False):
+        examples_override["use_for_automatic"] = True
+    if getattr(args, "coaching_examples_dir", None) is not None:
+        examples_override["cache_dir"] = args.coaching_examples_dir
+    if examples_override:
+        coaching_override["examples"] = examples_override
+    if coaching_override:
+        override_dict["coaching"] = coaching_override
 
     # Backend selection
     active_backends = _normalize_backend_instances(args.backends_instance)
@@ -245,58 +291,101 @@ def resolve_config_path(path: Optional[str]) -> Optional[Path]:
 
 
 def main(args):
-    print(f"[MAGMA-GEN] Loading...")
+    from .runners import GenerationTaskRunner, GenerationScenarioRunner
 
-    f_path = os.path.join("output",args.folder_name)
-    if os.path.exists(f_path):
-        for item in os.listdir(f_path):
-            item_path = os.path.join(f_path, item)
-            if os.path.isdir(item_path):
-                shutil.rmtree(item_path)
-            else:
-                os.remove(item_path)
-    else:
-        os.makedirs(f_path, exist_ok=True)
+    print(f"[MAGMA-GEN] Loading...")
 
     config_dict = build_generate_override_from_cli(args)
     default_path = resolve_config_path(args.config_path)
-    magma_config = MAGMAConfig.load(default_path)
+    magma_config = MAGMAConfig.load(default_path, accept_no_backend=args.no_judge)
     magma_config.override_with_dict(config_dict)
 
-    if magma_config.generate["mode"] == "dual":
-        raise NotImplementedError("This mode is not supported anymore for CORL version")
+    from magma_gen.observation.client import ViewerClient
+    from magma_gen.observation import GraphObserver
+    f_path = os.path.join("output", args.folder_name)
+    target = args.preset or args.definition or ", ".join(args.scenarios)
+    metadata = {
+        "run_id": str(uuid4()), "path": str(Path(f_path).resolve()),
+        "scenario": target.split(".", 1)[0] if args.preset or args.definition else target,
+        "target": target,
+        "target_kind": "preset" if args.preset else "definition" if args.definition else "scenario",
+        "schema_version": "2.0",
+    }
+    client = ViewerClient.connect(metadata)
+    observer = GraphObserver(client.apply) if client else None
+    completed = False
+    runner = None
+    try:
+        if os.path.exists(f_path):
+            for item in os.listdir(f_path):
+                item_path = os.path.join(f_path, item)
+                if os.path.isdir(item_path):
+                    shutil.rmtree(item_path)
+                else:
+                    os.remove(item_path)
+        else:
+            os.makedirs(f_path, exist_ok=True)
 
-    if args.preset is not None:
-        runner = GenerationTaskRunner(
-            task_preset=args.preset,
-            task_arguments=args.extra,
-            max_total_target_steps=args.max_total_target_steps,
-            config=magma_config,
-            open_gui=args.gui,
-            output_folder=f_path,
-        )
-    elif args.definition is not None:
-        runner = GenerationTaskRunner(
-            task_definition=args.definition,
-            task_arguments=args.extra,
-            max_total_target_steps=args.max_total_target_steps,
-            config=magma_config,
-            open_gui=args.gui,
-            output_folder=f_path,
-        )
-    elif len(args.scenarios) > 0:
-        if args.extra != {}:
-            print(f"[RUNNER] You use the --scenario and specified some extra args : {args.extra.keys()}. They will be ignored.")
-        runner = GenerationScenarioRunner(
-            args.scenarios,
-            magma_config=magma_config,
-            open_gui=args.gui,
-            output_folder=f_path,
-        )
-    else:
-        raise RuntimeError("Please specify either task or scenarios.")
+        if args.preset is not None:
+            runner = GenerationTaskRunner(
+                task_preset=args.preset,
+                task_arguments=args.extra,
+                skill_names=args.skills,
+                max_total_target_tool_calls=args.max_total_target_tool_calls,
+                config=magma_config,
+                open_gui=args.gui,
+                observer=observer,
+                run_metadata={key: value for key, value in metadata.items() if key != "path"},
+                output_folder=f_path,
+                judge=not args.no_judge,
+            )
+        elif args.definition is not None:
+            runner = GenerationTaskRunner(
+                task_definition=args.definition,
+                task_arguments=args.extra,
+                skill_names=args.skills,
+                max_total_target_tool_calls=args.max_total_target_tool_calls,
+                config=magma_config,
+                open_gui=args.gui,
+                observer=observer,
+                run_metadata={key: value for key, value in metadata.items() if key != "path"},
+                output_folder=f_path,
+                judge=not args.no_judge,
+            )
+        elif len(args.scenarios) > 0:
+            if args.skills:
+                raise ValueError("--skills is only supported with --preset or --definition")
+            if args.extra != {}:
+                print(f"[RUNNER] You use the --scenario and specified some extra args : {args.extra.keys()}. They will be ignored.")
+            runner = GenerationScenarioRunner(
+                args.scenarios,
+                magma_config=magma_config,
+                open_gui=args.gui,
+                observer=observer,
+                run_metadata={key: value for key, value in metadata.items() if key != "path"},
+                output_folder=f_path,
+                judge=not args.no_judge,
+            )
+        else:
+            raise RuntimeError("Please specify either task or scenarios.")
 
-    runner.run()
+        runner.run()
+        completed = True
+    finally:
+        failing = sys.exc_info()[0] is not None
+        try:
+            if runner is not None:
+                try:
+                    runner.end_process()
+                except Exception:
+                    if not failing:
+                        raise
+                    logging.getLogger("VIEWER").exception("Cleanup failed after generation error")
+        finally:
+            if observer is not None:
+                observer.finish()
+            if client is not None:
+                client.close(completed)
 
     return 0
 
