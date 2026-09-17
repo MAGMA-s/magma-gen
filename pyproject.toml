@@ -3,13 +3,13 @@
 
 [project]
 name = "magma_gen"
-version = "2.0.0b1"
+version = "2.0.0b2"
 description = "MAGMA-GEN is a pipeline which allows to generate interaction-grounded data without human annotation for robotic tasks."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 classifiers = ["Development Status :: 4 - Beta"]
 dependencies = [
-    "magma_core[simulation]>=2.0.0b1,<3.0.0",
+    "magma_core[simulation]>=2.0.0b3,<3.0.0",
     "magma_scenarios>=2.0.0,<3.0.0",
     "PyYAML",
     "requests",

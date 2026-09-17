@@ -4,7 +4,7 @@ Generate robotic interaction data through simulation with MAGMA. MAGMA-GEN
 coordinates an HTTP agent, task scenarios, and a motion planner, saves generation
 graphs, and provides an optional web viewer for live and saved runs.
 
-**Version 2.0.0b1 is the first beta of v2.** APIs, configuration, and output formats
+**Version 2.0.0b2 is the second beta of v2.** APIs, configuration, and output formats
 may change before the stable release. End-to-end validation is still in progress.
 
 [Official documentation](https://magma-rob.github.io/docs/intro) ·
@@ -18,16 +18,16 @@ GPU rendering also requires compatible system drivers.
 Install the beta with the web viewer:
 
 ```bash
-python -m pip install "magma_gen[gui]==2.0.0b1"
+python -m pip install "magma_gen[gui]==2.0.0b2"
 ```
 
 For generation without the viewer dependencies:
 
 ```bash
-python -m pip install "magma_gen==2.0.0b1"
+python -m pip install "magma_gen==2.0.0b2"
 ```
 
-Both install `magma_core[simulation]>=2.0.0b1,<3.0.0` and
+Both install `magma_core[simulation]>=2.0.0b3,<3.0.0` and
 `magma_scenarios>=2.0.0,<3.0.0`, along with their Python dependencies. The viewer
 is included in the package; users do not need Node.js to run it.
 
@@ -64,7 +64,7 @@ configuration, generation examples, agent setup, and custom scenario packages.
 Install this release from GitHub, with the viewer:
 
 ```bash
-python -m pip install "magma_gen[gui] @ git+https://github.com/MAGMA-rob/magma-gen.git@v2.0.0b1"
+python -m pip install "magma_gen[gui] @ git+https://github.com/MAGMA-rob/magma-gen.git@v2.0.0b2"
 ```
 
 This uses the tagged source and resolves its dependencies from PyPI. For local
