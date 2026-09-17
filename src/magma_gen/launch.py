@@ -36,6 +36,12 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be greater than 0")
     return parsed
 
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return parsed
+
 def _non_negative_int(value: str) -> int:
     parsed = int(value)
     if parsed < 0:
@@ -173,6 +179,11 @@ def parse_args():
         help="The address of the magma_agent server to use for this generation."
     )
     parser.add_argument(
+        '--agent-timeout',
+        type=_positive_float,
+        help="Maximum time in seconds to wait for magma_agent HTTP responses.",
+    )
+    parser.add_argument(
         "--gui",
         action="store_true",
         help="If specified it opens a gui."
@@ -266,6 +277,8 @@ def build_generate_override_from_cli(args) -> dict:
     # Server override
     if args.magma_agent_address is not None:
         override_dict["magma_agent_address"] = args.magma_agent_address
+    if args.agent_timeout is not None:
+        override_dict["magma_agent_timeout"] = args.agent_timeout
 
     return override_dict
 

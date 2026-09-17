@@ -50,11 +50,13 @@ class BaseAgentManager:
             llm_min_interval_time : float = 5.0, # in seconds,
             max_update_size : int = 10,
             skill_types: Optional[List[Type[BaseSkill]]] = None,
+            timeout: float = 360,
         ):
         self.logger = logging.getLogger("MANAGER")
         self.progress_logger = logging.getLogger("PROGRESS")
         self.nb_branch = number_of_branch
         self.agents_container_url = server_address.rstrip("/")
+        self.timeout = timeout
         self.max_update_size = max_update_size
         self.skill_manager = SkillManager(skill_types)
 
@@ -88,7 +90,7 @@ class BaseAgentManager:
             response = requests.post(
                 f"{self.agents_container_url}{endpoint}",
                 json=wire_request,
-                timeout=360,
+                timeout=self.timeout,
             )
             ti = time.time() - ti
             response.raise_for_status()

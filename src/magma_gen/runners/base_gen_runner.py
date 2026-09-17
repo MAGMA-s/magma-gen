@@ -75,7 +75,7 @@ class GenerationRunner(ABC):
         try:
             response = requests.get(
                 f"{config.magma_agent_address.rstrip('/')}/v1/info",
-                timeout=10,
+                timeout=config.magma_agent_timeout,
             )
             response.raise_for_status()
             agent_infos = response.json()
@@ -208,6 +208,7 @@ class GenerationRunner(ABC):
             self.agent_manager = BaseAgentManager(
                 number_of_branch = config.generate["nb_branch"],
                 server_address = config.magma_agent_address,
+                timeout=config.magma_agent_timeout,
                 graph_manager=self.data_manager,
                 node_end_manager=self.node_end_manager,
                 max_update_size= config.generate["nb_max_update"],
