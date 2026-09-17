@@ -6,10 +6,18 @@ from unittest.mock import Mock
 
 import pytest
 
-from magma_core.protocol.agent import AgentDecision, AgentInput, AgentInstruction
+from magma_core.protocol.agent import (
+    AgentDecision,
+    AgentInput,
+    AgentInstruction,
+    AgentOutput,
+    ToolCall,
+)
 from magma_core.protocol.agent_export import ExportRecord, ExportResult
 from magma_core.protocol.graph import CandidateRecord, SituationRecord, SAVE_VERSION
+from magma_core.simulation.agents import BadAgentAnswer
 from magma_gen import launch_export
+from magma_gen.graph import AgentNode
 from magma_gen.storage.reader import SavedGraph
 
 
@@ -66,3 +74,33 @@ def test_reader_rejects_incompatible_or_incomplete_saves(saved_graph, change):
     path.write_text(json.dumps({**config, **change}))
     with pytest.raises(ValueError):
         SavedGraph(saved_graph)
+
+
+def test_mixed_message_and_tool_calls_are_bad_agent_answer():
+    parent = SimpleNamespace(
+        get_situation=lambda: SimpleNamespace(memory={}),
+        get_id=lambda: 7,
+        get_step_level=lambda: 3,
+    )
+    node = AgentNode(parent, 8, Mock())
+    output = AgentOutput(
+        request_id="request",
+        source_id=0,
+        candidate_index=0,
+        status="completed",
+        memory={},
+        output=AgentDecision(
+            say="I will pick it.",
+            tool_calls=[ToolCall(
+                name="pick",
+                target_robot_name="left",
+            )],
+        ),
+    )
+
+    node.apply_agent_output(output)
+
+    assert isinstance(node.get_answer(), BadAgentAnswer)
+    assert node.get_answer().reason == (
+        "The agent returned both a message and tool calls."
+    )

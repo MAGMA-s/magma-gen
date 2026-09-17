@@ -122,6 +122,15 @@ class AgentNode(Node):
                 source_node_id=self.parent.get_id(), agent_step_id=self.parent.get_step_level(),
             )
         else:
+            if output.output.say and output.output.tool_calls:
+                self.answer = BadAgentAnswer(
+                    say=output.output.say,
+                    raw_action=output.output.model_dump_json(),
+                    reason="The agent returned both a message and tool calls.",
+                    source_node_id=self.parent.get_id(),
+                    agent_step_id=self.parent.get_step_level(),
+                )
+                return
             self.answer = ValidAgentAnswer(
                 say=output.output.say,
                 calls=[Call(name=call.name, arguments=call.arguments,
