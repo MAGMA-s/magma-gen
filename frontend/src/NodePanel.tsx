@@ -30,10 +30,21 @@ export default function NodePanel({ node, runId, stage, onClose }: { node: Graph
       <Section title="Autres éléments d’entrée" value={Object.fromEntries(Object.entries(detail.input).filter(([key]) => key !== 'instruction'))} />
       <Section title="Erreur" value={detail.error} />
       <Section title="Coaching" value={{...detail.coaching, attempts: detail.coaching_attempt_ids, source: detail.coaching_source}} />
-      {detail.internal_steps.map((step, index) => <Section key={step.id ?? index} title={`${index + 1} · ${step.component} · ${step.origin}`} open>
-        <Section title="Prompt complet" value={step.full_prompt} />
-        <Section title="Éléments d’entrée" value={step.input_elements} />
-        <Section title="Sortie brute" value={step.output_raw} />
+      {detail.internal_steps.map((step, index) => <Section key={step.id ?? index} title={`${index + 1} · ${step.component ?? 'agent'} · ${step.origin ?? 'modèle'}`} open>
+        <Section title="Requête envoyée" value={step.full_prompt} />
+        <Section title="Contexte et éléments d’entrée" value={step.input_elements} />
+        <Section title="Réponse brute" value={step.output_raw} />
+        {step.output_formatted && <Section title="Réponse convertie (MAGMA)" value={step.output_formatted} />}
+        {(step.interaction_id || step.http_status || step.total_input_tokens != null || step.retries || step.error) &&
+          <Section title="Diagnostic" value={{
+            interaction_id: step.interaction_id,
+            http_status: step.http_status,
+            total_input_tokens: step.total_input_tokens,
+            total_cached_tokens: step.total_cached_tokens,
+            total_thought_tokens: step.total_thought_tokens,
+            retries: step.retries,
+            error: step.error,
+          }} />}
       </Section>)}
     </> : <p className="muted">Chargement…</p>}
   </aside>;

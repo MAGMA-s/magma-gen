@@ -12,7 +12,22 @@ export interface NodeDetail extends GraphNode {
   input: Data;
   output: Data | null;
   error: Data | null;
-  internal_steps: Array<{id: string; component: string; origin: string; full_prompt: string; input_elements: Data; output_raw: string}>;
+  internal_steps: Array<{
+    id?: string;
+    component?: string;
+    origin?: string;
+    full_prompt?: string;
+    input_elements?: Data;
+    output_raw?: string;
+    output_formatted?: Data;
+    interaction_id?: string;
+    http_status?: number;
+    total_input_tokens?: number | null;
+    total_cached_tokens?: number | null;
+    total_thought_tokens?: number | null;
+    retries?: Data[];
+    error?: string;
+  }>;
   execution: Data;
   score: Data;
   coaching: Data;
