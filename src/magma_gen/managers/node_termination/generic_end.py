@@ -6,6 +6,7 @@ from typing import List, Optional, Union
 import logging
 
 from magma_core.workers import LMWorker, LMWorkerPool
+from magma_core.configs import CoachingConfig
 
 from magma_gen.graph import AgentNode
 from magma_gen.managers.coaching import CoachingManager
@@ -39,11 +40,13 @@ class NodeEndManager(
         coaching_manager: Optional[CoachingManager],
         ollama_worker: Union[LMWorker, LMWorkerPool],
         counter_manager: BaseCounterManager,
+        coaching_config: CoachingConfig,
     ) -> None:
         self.worker = ollama_worker
         self.coaching_manager = coaching_manager
         self.graph_manager = graph_manager
         self.counter_manager = counter_manager
+        self.coaching_config = coaching_config
 
         self.deactivate_coaching = False
         self.coaching_pending: Queue[AgentNode] = Queue()

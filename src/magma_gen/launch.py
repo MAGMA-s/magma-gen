@@ -15,6 +15,7 @@ from typing import List, Optional
 
 from magma_core.utils.text_utils import auto_cast
 from magma_core.configs import MAGMAConfig
+from magma_gen import __version__
 
 
 def _normalize_backend_instances(raw_backends: Optional[List[str]]) -> List[str]:
@@ -309,7 +310,7 @@ def main(args):
         "scenario": target.split(".", 1)[0] if args.preset or args.definition else target,
         "target": target,
         "target_kind": "preset" if args.preset else "definition" if args.definition else "scenario",
-        "schema_version": "2.0",
+        "generator_version": __version__,
     }
     client = ViewerClient.connect(metadata)
     observer = GraphObserver(client.apply) if client else None

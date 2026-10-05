@@ -10,22 +10,23 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from magma_core.protocol.agent import ContractModel
 import uvicorn
 
 from magma_gen.observation.observer import GraphEvent
 from magma_gen.observation.control import (
-    VIEWER_PROTOCOL_VERSION, CoachPresence, CommandResult, ControlStatus, ViewerCommand,
+    CoachPresence, CommandResult, ControlStatus, ViewerCommand,
 )
 from .catalog import RunCatalog
 
 
-class Registration(BaseModel):
+class Registration(ContractModel):
     run_id: str = Field(min_length=1)
     path: str
     scenario: str
     target: str
     target_kind: str
-    schema_version: Literal['2.0']
+    generator_version: str = Field(min_length=1)
 
 
 class EventData(BaseModel):
@@ -71,7 +72,7 @@ def create_app(output_dir: Path) -> FastAPI:
 
     @app.get('/api/health')
     def health() -> dict[str, Any]:
-        return {'service': 'magma-gen-viewer', 'protocol': VIEWER_PROTOCOL_VERSION}
+        return {'service': 'magma-gen-viewer'}
 
     @app.get('/api/runs')
     def runs() -> list[dict[str, Any]]:

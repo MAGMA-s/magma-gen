@@ -26,11 +26,11 @@ from magma_gen.managers import BaseCounterManager, GraphManager, NodeEndManager
 from magma_gen.managers.coaching import CoachingManager
 from magma_gen.agents.base import BaseAgentManager
 from magma_gen.coaching.remote import RemoteCoaching
-from magma_core.protocol.agent import AgentInfo
+from magma_core.protocol.agent import PROTOCOL_VERSION, AgentInfo
+from magma_gen import __version__
 from magma_gen.observation import GraphObserver
 from magma_gen.observation.client import ViewerClient
 from magma_gen.observation.control import CommandResult, ControlStatus
-from magma_core.protocol.agent_coaching import COACHING_SESSION_VERSION
 from .logger import setup_logging
 from .progress_reporter import GenerationProgressReporter
 from ..task_generator import TaskGenerator
@@ -107,7 +107,21 @@ class GenerationRunner(ABC):
         if self.generation_seed is not None:
             random.seed(self.generation_seed)
 
-        info = AgentInfo.model_validate(agent_infos)
+        received_version = agent_infos.get("protocol_version")
+        if received_version != PROTOCOL_VERSION:
+            raise ValueError(
+                f"Agent {agent_infos.get('agent_id', 'unknown')!r} at {config.magma_agent_address!r} "
+                f"advertises protocol_version={received_version!r}; expected {PROTOCOL_VERSION!r}. "
+                "Update core and the agent in the server environment, then restart that server."
+            )
+        try:
+            info = AgentInfo.model_validate(agent_infos)
+        except ValueError as error:
+            raise ValueError(
+                f"Agent {agent_infos.get('agent_id', 'unknown')!r} at {config.magma_agent_address!r} "
+                f"returned invalid metadata for HTTP protocol {PROTOCOL_VERSION!r}: {error}. "
+                "Update core and the agent in the server environment, then restart that server."
+            ) from error
         self.agent_info = info
         self.manual_coaching_available = (
             config.coaching.enabled and info.agent_id == "full-history-agent" and info.coaching_resume
@@ -127,19 +141,9 @@ class GenerationRunner(ABC):
                 available=self.manual_coaching_available,
                 reason=self.manual_coaching_unavailable_reason,
             ))
-        if info.protocol_version != "2.0":
-            raise ValueError("Generation requires agent HTTP protocol 2.0")
         self.coaching_log_writer = CoachingLogWriter(Path(output_folder) / "_coaching_logs")
         remote: RemoteCoaching | None = None
         if config.coaching.enabled and info.specialized_coaching:
-            if info.coaching_session_version != COACHING_SESSION_VERSION:
-                raise ValueError(
-                    f"Agent {info.agent_id!r} at {config.magma_agent_address!r} "
-                    f"advertises coaching_session_version={info.coaching_session_version!r}; "
-                    f"expected {COACHING_SESSION_VERSION!r}. "
-                    "Check the core and agent installed in the server environment, "
-                    "then restart that server. Generation HTTP protocol remains 2.0."
-                )
             session_config = CoachingSessionConfig.model_validate({
                 "backends": {name: asdict(backend) for name, backend in config.backends.items()},
                 "capture_logs": True,
@@ -209,7 +213,8 @@ class GenerationRunner(ABC):
                 ollama_worker=general_worker,
                 graph_manager=self.data_manager,
                 coaching_manager=self.coaching_manager, #could be none to deactivate coaching
-                counter_manager=self.counter_manager
+                counter_manager=self.counter_manager,
+                coaching_config=config.coaching,
             )
             self.tools_executor = ToolsGenExecutor(
                 nb_env = config.generate["nb_env"],
@@ -471,9 +476,8 @@ class GenerationRunner(ABC):
         os.makedirs(path, exist_ok=True)
 
         headers = {
-            "generator_version": "2.0.0",
             **self.run_metadata,
-            "schema_version": "2.0",
+            "generator_version": __version__,
             "export_complete": False,
             "agent_id": self.agent_info.agent_id,
             "agent_version": self.agent_info.agent_version,

@@ -10,7 +10,7 @@ import json
 import re
 from uuid import uuid5, NAMESPACE_URL
 
-from magma_gen.storage.reader import SavedGraph
+from magma_gen.storage.reader import SavedGraph, validate_graph_metadata
 from magma_gen.observation.observer import GraphEvent
 from .store import GraphStore
 from .control import RunControl
@@ -24,6 +24,7 @@ class Run:
     metadata: dict[str, Any]
     status: str
     signature: tuple[int, int] | None = None
+    reason: str = ''
 
 
 class ExportIndex:
@@ -86,8 +87,13 @@ class RunCatalog:
                     signature = (stat.st_mtime_ns, stat.st_size)
                     metadata = json.loads(config.read_text())
                     metadata = {key: metadata[key] for key in ('run_id', 'generator_version', 'export_complete', 'schema_version', 'agent_id', 'agent_version', 'scenario', 'target', 'target_kind') if key in metadata}
-                    status = ('unsupported' if metadata.get('schema_version') != '2.0'
-                              else 'finished' if metadata.get('export_complete') is True else 'incomplete')
+                    reason = ''
+                    try:
+                        validate_graph_metadata(metadata)
+                    except ValueError as error:
+                        status, reason = 'unsupported', str(error)
+                    else:
+                        status = 'finished' if metadata.get('export_complete') is True else 'incomplete'
                     run_id = metadata.get('run_id', str(uuid5(NAMESPACE_URL, str(path))))
                     found.add(run_id)
                     if run_id == self.active_id:
@@ -95,7 +101,7 @@ class RunCatalog:
                     previous = self.runs.get(run_id)
                     if self.cached and self.cached.run.id == run_id and (previous is None or previous.signature != signature):
                         self.cached = None
-                    self.runs[run_id] = Run(run_id, path, metadata, status, signature)
+                    self.runs[run_id] = Run(run_id, path, metadata, status, signature, reason)
                 except (OSError, ValueError, TypeError):
                     continue
             for run_id in list(self.runs):
@@ -113,9 +119,11 @@ class RunCatalog:
                      'scenario': run.metadata.get('scenario', 'unknown'),
                      'target': run.metadata.get('target', run.path.name),
                      'generation': str(run.signature) if run.signature else run.status,
+                     'reason': run.reason,
                      'control': self.controls[run.id].status.model_dump(mode='json') if run.id in self.controls else None} for run in self.runs.values()]
 
     def register(self, metadata: dict[str, Any]) -> None:
+        validate_graph_metadata(metadata)
         with self.lock:
             self._expire()
             if self.active_id:
@@ -176,6 +184,7 @@ class RunCatalog:
                 if config.resolve().parent != run.path:
                     raise ValueError('Invalid config location')
                 metadata = json.loads(config.read_text())
+                validate_graph_metadata(metadata)
                 if metadata.get('run_id') != run_id or metadata.get('export_complete') is not True:
                     raise ValueError('Export is not complete')
                 run.metadata = {key: metadata[key] for key in ('run_id', 'generator_version', 'export_complete', 'schema_version', 'agent_id', 'agent_version', 'scenario', 'target', 'target_kind') if key in metadata}
@@ -189,7 +198,7 @@ class RunCatalog:
     def _index(self, run_id: str) -> ExportIndex:
         run = self.runs[run_id]
         if run.status != 'finished':
-            raise ValueError(f'Run is {run.status}; only complete v2 saves are readable')
+            raise ValueError(run.reason or f'Run is {run.status}; only complete saves are readable')
         config = run.path / 'config.json'
         if not config.is_file():
             del self.runs[run_id]

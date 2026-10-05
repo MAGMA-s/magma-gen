@@ -25,13 +25,6 @@ from magma_gen.coaching.coach_structure import CoachingTerminalEvent
 
 from .mixin_base import NodeEndManagerMixin
 
-# Hardcoded V1 limits until the coaching budget is promoted to generation
-# config. The stage budget is conservative: if coaching does not later create
-# successes, we stop feeding more nodes into that stage.
-MAX_PENDING_COACHING_PER_STAGE = 20
-MAX_UNPROVEN_COACHING_PER_STAGE = 20
-
-
 class NodeEndStatusFlowMixin(NodeEndManagerMixin):
     """
     Interprets executor ToolStatus and mutates graph/counter state.
@@ -371,8 +364,8 @@ class NodeEndStatusFlowMixin(NodeEndManagerMixin):
 
         budget = self.counter_manager.get_coaching_budget(stage_id)
         if (
-            budget.pending >= MAX_PENDING_COACHING_PER_STAGE
-            or budget.unproven >= MAX_UNPROVEN_COACHING_PER_STAGE
+            budget.pending >= self.coaching_config.max_pending_per_stage
+            or budget.unproven >= self.coaching_config.max_unproven_per_stage
         ):
             self.logger.info(
                 (
@@ -382,11 +375,11 @@ class NodeEndStatusFlowMixin(NodeEndManagerMixin):
                 agent_node.id,
                 stage_id,
                 budget.pending,
-                MAX_PENDING_COACHING_PER_STAGE,
+                self.coaching_config.max_pending_per_stage,
                 budget.completed,
                 budget.success,
                 budget.unproven,
-                MAX_UNPROVEN_COACHING_PER_STAGE,
+                self.coaching_config.max_unproven_per_stage,
             )
             return False
 

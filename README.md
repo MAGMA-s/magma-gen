@@ -56,6 +56,24 @@ magma-gen viewer --output-dir ./output
 Open `http://127.0.0.1:8900`. Dataset export requires the selected agent's export
 plugin to be installed in the same Python environment as MAGMA-GEN.
 
+### Automatic coaching budget
+
+Configure the per-stage automatic coaching limits in `config.yaml`:
+
+```yaml
+coaching:
+  enabled: true
+  max_pending_per_stage: 5
+  max_unproven_per_stage: 5
+```
+
+Both limits default to 5 and require positive integers. Automatic requests stop
+being enqueued when either limit is reached. Pending requests include queued,
+running and answered requests awaiting reinjection. Unproven attempts are pending
+requests plus completed attempts minus attempts that later led to a stage success.
+These limits do not apply to manual viewer interventions. A stage success does
+not itself disable automatic coaching.
+
 ### Correct an active generation
 
 Start the viewer **before** launching the run. With `coaching.enabled: true` and
@@ -87,8 +105,116 @@ the final stage.
 Successful corrected branches use the existing few-shot cache. Set
 `coaching.examples.register_successful: true` to enable registration and
 `use_for_automatic: true` to reuse examples. There is no forced save: failures are
-not saved, the five-case group limit remains, and schemas stay unchanged
-(`coaching_examples` v6, `suboptimal_examples` v1, saved graphs v2.0).
+not saved and the five-case group limit remains. New caches record the installed
+`magma_gen` package version. Existing `coaching_examples` v6 and
+`suboptimal_examples` v1 caches remain readable without rewriting them.
+
+### Compatibility and saved files
+
+Inference and coaching share core's HTTP protocol `"2.0"`. `/v1/info` announces
+this version and the agent's available capabilities; there is no separate
+coaching-session version. Session configuration remains `backends` and
+`capture_logs`. Coaching payloads retain all their context fields.
+
+The runner and viewer are shipped together. Run both from the same Python
+installation and restart them after updating it. Their internal HTTP exchange
+does not have a separate version number.
+
+Saved graphs and new coaching caches contain `generator_version`, taken from
+the installed `magma_gen` distribution. A reader accepts a producer from the
+same major release whose version is not newer than the reader, then validates
+the complete data structure. Minor and corrective releases must preserve
+reading older saves of their major release. Breaking changes require a
+migration or a new major package release; prereleases do not guarantee stability.
+
+**Previous graph saves containing `schema_version` are no longer supported,
+even if they also contain `generator_version`. Generate a new run.** The viewer
+lists these saves as unsupported and displays the reason. No graph conversion
+or historical reader is provided. The limited compatibility for v6/v1 caches
+does not apply to graphs.
+
+Dataset content and rendering belong to the selected agent. Gen retains a
+technical export manifest containing the calling package's identity/version,
+agent identity, options, signature and file hashes, without a global export
+format version. `--skip-pre-made` checks the manifest and file integrity; it
+does not interpret the exported examples. Upgrading the producer or exporter
+invalidates the signature. Older export manifests are regenerated on the next
+export. Agent exporters currently identify themselves with their agent version.
+
+### Check the agent server
+
+Update core, Gen and the server agent together. An editable installation does
+not reload imports in a running process. Servers advertising the old
+`coaching_session_version` metadata must be updated and restarted manually.
+
+From the workspace root, in the runner's Python environment:
+
+```bash
+python -m pip install --no-deps -e ./magma-core-dev -e ./magma-gen-dev
+python - <<'PY'
+import sys
+from pathlib import Path
+import magma_core, magma_gen
+from magma_core.configs import MAGMAConfig
+from magma_core.protocol.agent import PROTOCOL_VERSION
+print('Python:', sys.executable)
+print('Core:', magma_core.__file__)
+print('Gen:', magma_gen.__file__, magma_gen.__version__)
+print('HTTP:', PROTOCOL_VERSION)
+print('Agent:', MAGMAConfig.load(Path('config.yaml')).magma_agent_address)
+PY
+```
+
+Use the actual config path and account for address overrides passed on the CLI.
+`--no-deps` requires dependencies already installed; install normally when
+adding dependencies such as `packaging`.
+
+Separately, in the server's environment and its checkout:
+
+```bash
+python -m pip install --no-deps -e ./magma-core-dev -e ./agents/full-history-agent
+python - <<'PY'
+import sys
+import magma_core, full_history_agent
+from magma_core.protocol.agent import PROTOCOL_VERSION
+print('Python:', sys.executable)
+print('Core:', magma_core.__file__)
+print('Agent:', full_history_agent.__file__)
+print('HTTP:', PROTOCOL_VERSION)
+PY
+```
+
+Restart the server manually using its normal configuration and environment.
+For example, with an existing model configuration:
+
+```bash
+python -m full_history_agent --config agents/full-history-agent/config.qwen.json
+curl --fail --max-time 5 http://localhost:8888/v1/info
+```
+
+Use the address actually configured for generation. Expect
+`protocol_version="2.0"`, no `coaching_session_version`, and, for a compatible
+full-history model, `coaching_resume=true` and the three specialized coaches.
+Llama remains excluded; HSR/TSR retain their explicit coaching limitations.
+
+### Workspace validation
+
+With the local packages and their real dependencies installed, run from the
+workspace root:
+
+```bash
+python -m pytest magma-core-dev/tests magma-gen-dev/tests magma-bench-dev/tests \
+  --import-mode=importlib -p no:launch_testing -p no:launch_ros -q
+python -m compileall -q magma-core-dev/src magma-gen-dev/src agents/full-history-agent/src \
+  agents/history-summarized-agent/src agents/tsr-agent/src magma-offpolicy-gen/src
+```
+
+From `magma-gen-dev/frontend`, run `npm run build` for TypeScript checks and the
+viewer bundle. HTTP tests use deterministic workers and in-memory clients,
+without loading models, running physical simulations or restarting servers.
+They validate source contracts; `/v1/info` verifies the actual running server.
+Benchmark formats are unchanged. The benchmark generator's existing `<2.0.0`
+dependency constraints remain a separate compatibility issue.
 
 See the [official documentation](https://magma-rob.github.io/docs/intro) for
 configuration, generation examples, agent setup, and custom scenario packages.

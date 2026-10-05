@@ -10,6 +10,7 @@ from magma_core.simulation.data_structures import (
     ToolErrorFlag, ToolStatus, StageSuccess
 )
 from magma_core.workers import LMWorker, LMWorkerPool
+from magma_core.configs import CoachingConfig
 
 from magma_gen.graph import AgentNode
 from magma_gen.managers.coaching import CoachingManager
@@ -39,6 +40,7 @@ class NodeEndManagerMixin:
 
     worker: Union[LMWorker, LMWorkerPool]
     coaching_manager: Optional[CoachingManager]
+    coaching_config: CoachingConfig
     deactivate_coaching: bool
     coaching_pending: Queue[AgentNode]
 

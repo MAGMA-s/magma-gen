@@ -8,6 +8,7 @@ import random
 from magma_core.protocol.agent_export import ExportExample, GenExporter, load_exporter
 from magma_core.dataset_export import completed_export, export_signature, write_datasets
 from .storage.reader import SavedGraph
+from magma_gen import __version__
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,6 +50,7 @@ def main(args: argparse.Namespace) -> None:
         sources[str(folder)] = source_hash.hexdigest()
         graphs.append((folder, graph))
     settings = dict(agent_id=exporter.agent_id, agent_version=exporter.agent_version,
+                    producer={'package': 'magma_gen', 'version': __version__},
                     options=options, validation_ratio=args.validation_ratio, split_seed=args.split_seed,
                     shuffle_seed=args.shuffle_seed)
     signature = export_signature(sources, settings)

@@ -10,7 +10,7 @@ import requests
 
 from .observer import GraphEvent
 from .control import (
-    VIEWER_PROTOCOL_VERSION, CommandResult, ControlDelivery, ControlStatus, ViewerCommand,
+    CommandResult, ControlDelivery, ControlStatus, ViewerCommand,
 )
 
 
@@ -37,8 +37,9 @@ class ViewerClient:
         try:
             response = requests.get(url + '/api/health', timeout=1)
             response.raise_for_status()
-            if response.json() != {'service': 'magma-gen-viewer', 'protocol': VIEWER_PROTOCOL_VERSION}:
-                raise ValueError('Unexpected viewer protocol')
+            health = response.json()
+            if not isinstance(health, dict) or health.get('service') != 'magma-gen-viewer':
+                raise ValueError('Unexpected viewer service')
             response = requests.post(url + '/api/runs', json=metadata, timeout=1)
             if response.status_code >= 400:
                 logging.getLogger('VIEWER').warning(

@@ -16,6 +16,8 @@ from uuid import uuid4
 
 from magma_core.configs import CoachingExamplesConfig
 from magma_core.protocol.payload import BasePayload
+from magma_gen import __version__
+from magma_gen.version import validate_generator_version
 
 from .coach_structure import (
     CoachingRequest,
@@ -24,8 +26,6 @@ from .coach_structure import (
 )
 
 
-SCHEMA_VERSION = 6
-OPTIMAL_SCHEMA_VERSION = 1
 MAX_CASES_PER_BUCKET = 5
 
 
@@ -209,14 +209,16 @@ class CoachingExampleRegistry:
                     raw_example = json.load(file)
                 if not isinstance(raw_example, dict):
                     raise ValueError("A coaching example must be an object")
-                if raw_example.get("schema_version") != SCHEMA_VERSION:
-                    self.logger.info(
-                        "Ignoring outdated coaching example path=%s schema_version=%s",
-                        path,
-                        raw_example.get("schema_version"),
-                    )
-                    continue
-                if set(raw_example) != {"schema_version", "key", "case"}:
+                if "schema_version" in raw_example:
+                    if (type(raw_example.get("schema_version")) is not int
+                            or raw_example["schema_version"] != 6
+                            or "generator_version" in raw_example):
+                        raise ValueError("Unsupported legacy coaching cache format")
+                    version_field = "schema_version"
+                else:
+                    validate_generator_version(raw_example.get("generator_version"))
+                    version_field = "generator_version"
+                if set(raw_example) != {version_field, "key", "case"}:
                     raise ValueError("A coaching example file has invalid fields")
                 raw_key = raw_example["key"]
                 if not isinstance(raw_key, dict):
@@ -258,8 +260,17 @@ class CoachingExampleRegistry:
                     data = json.load(file)
                 if not isinstance(data, dict):
                     raise ValueError("An optimal trajectory example must be an object")
-                if data.get("schema_version") != OPTIMAL_SCHEMA_VERSION:
-                    raise ValueError("Unsupported optimal trajectory schema_version")
+                if "schema_version" in data:
+                    if (type(data.get("schema_version")) is not int
+                            or data["schema_version"] != 1
+                            or "generator_version" in data):
+                        raise ValueError("Unsupported legacy optimal trajectory cache format")
+                    version_field = "schema_version"
+                else:
+                    validate_generator_version(data.get("generator_version"))
+                    version_field = "generator_version"
+                if set(data) != {version_field, "trajectory"}:
+                    raise ValueError("An optimal trajectory cache file has invalid fields")
                 trajectory = data.get("trajectory")
                 if (
                     not isinstance(trajectory, list)
@@ -478,7 +489,7 @@ class CoachingExampleRegistry:
                 with temporary_path.open("x", encoding="utf-8") as file:
                     json.dump(
                         {
-                            "schema_version": OPTIMAL_SCHEMA_VERSION,
+                            "generator_version": __version__,
                             "trajectory": trajectory,
                         },
                         file,
@@ -627,7 +638,7 @@ class CoachingExampleRegistry:
             with temporary_path.open("x", encoding="utf-8") as file:
                 json.dump(
                     {
-                        "schema_version": SCHEMA_VERSION,
+                        "generator_version": __version__,
                         "key": key.to_dict(),
                         "case": validated_candidate.to_dict(),
                     },

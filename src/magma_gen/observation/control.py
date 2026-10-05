@@ -4,7 +4,6 @@ from typing import Literal
 from pydantic import Field, model_validator
 from magma_core.protocol.agent import AgentDecision, ContractModel
 
-VIEWER_PROTOCOL_VERSION = 2
 COACH_PRESENCE_SECONDS = 20.0
 
 

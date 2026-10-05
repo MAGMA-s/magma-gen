@@ -16,7 +16,7 @@ const CircleNode = memo(({ data, selected }: NodeProps<Circle>) => <div classNam
 </div>);
 const nodeTypes = { circle: CircleNode };
 
-interface Run { control?: ControlStatus | null; generation: string; id: string; name: string; status: string; scenario: string; target: string }
+interface Run { control?: ControlStatus | null; generation: string; id: string; name: string; status: string; scenario: string; target: string; reason?: string }
 
 function App() {
   const [runs, setRuns] = useState<Run[]>([]);
@@ -212,7 +212,7 @@ function App() {
     .find(node => node.coaching_command_id === activeSubmission.command.command_id)?.id : undefined;
   return <div className={`app ${coachConfirmed ? 'coach-mode' : ''}`}>
     <header className="toolbar"><div className="brand">MAGMA <span>GEN / {coachConfirmed ? 'COACH' : 'VIEWER'}</span></div>
-      <div className="run-status"><i className={status === 'running' ? 'live' : ''} />{status === 'running' ? 'Génération en cours' : status === 'interrupted' ? 'Génération interrompue' : status === 'unsupported' ? 'Format non pris en charge' : status === 'incomplete' ? 'Sauvegarde incomplète' : 'Génération terminée'}<span>{graph.size} nœuds</span></div>
+      <div className="run-status" title={runs.find(run => run.id === runId)?.reason}><i className={status === 'running' ? 'live' : ''} />{status === 'running' ? 'Génération en cours' : status === 'interrupted' ? 'Génération interrompue' : status === 'unsupported' ? 'Format non pris en charge' : status === 'incomplete' ? 'Sauvegarde incomplète' : 'Génération terminée'}<span>{graph.size} nœuds</span></div>
       <button className="coach-toggle" aria-pressed={coachConfirmed} disabled={modePending || (!coachConfirmed && !!coachUnavailable)}
         title={coachUnavailable || 'Les quotas de continuation restent inchangés'} onClick={() => void toggleCoach()}>
         {modePending ? 'Confirmation…' : coachConfirmed ? 'Revenir au Viewer' : 'Passer en Coach'}
