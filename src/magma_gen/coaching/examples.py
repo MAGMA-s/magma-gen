@@ -142,8 +142,6 @@ class CoachingExampleRequestState:
     key: CoachingExampleKey
     candidate: Optional[CoachingExampleCase]
     selected_cases: list[CoachingExampleCase] = field(default_factory=list)
-    force_save_offered: bool = False
-    force_save_requested: bool = False
 
 
 class CoachingExampleRegistry:
@@ -151,11 +149,9 @@ class CoachingExampleRegistry:
         self,
         config: CoachingExamplesConfig,
         *,
-        provider: str,
         agent_type: str,
     ) -> None:
         self.config = config
-        self.provider = provider
         self.agent_type = agent_type
         self.cache_root = Path(config.cache_dir)
         self.cache_dir = self.cache_root / "coaching_examples"
@@ -336,10 +332,7 @@ class CoachingExampleRegistry:
             candidate = None
             if (
                 self.config.register_successful
-                and (
-                    len(stored_cases) < MAX_CASES_PER_BUCKET
-                    or self.provider == "human"
-                )
+                and len(stored_cases) < MAX_CASES_PER_BUCKET
             ):
                 trajectory = [
                     step.to_diagnose_format()
@@ -354,7 +347,7 @@ class CoachingExampleRegistry:
 
             selectable_cases = (
                 deepcopy(stored_cases[-MAX_CASES_PER_BUCKET:])
-                if self.config.use_for_automatic and self.provider == "llm"
+                if self.config.use_for_automatic
                 else []
             )
             if candidate is not None or selectable_cases:
@@ -407,15 +400,6 @@ class CoachingExampleRegistry:
                 if state is None
                 else [case.to_dict() for case in state.selected_cases]
             )
-            payload.allow_force_save_example = bool(
-                self.provider == "human"
-                and self.config.register_successful
-                and state is not None
-                and state.candidate is not None
-                and not state.force_save_offered
-            )
-            if payload.allow_force_save_example and state is not None:
-                state.force_save_offered = True
 
         payload.set_coaching_examples(selected_cases)
         if selected_cases:
@@ -539,13 +523,6 @@ class CoachingExampleRegistry:
             if phase_name == "diagnosis":
                 state.candidate.diagnosis = deepcopy(phase_data)
 
-    def request_force_save(self, request_id: int) -> None:
-        if self.provider != "human":
-            return
-        with self._lock:
-            state = self._request_states.get(request_id)
-            if state is not None and state.candidate is not None:
-                state.force_save_requested = True
 
     def record_diagnosis(
         self,
@@ -594,31 +571,6 @@ class CoachingExampleRegistry:
                     continue
                 self._append_case_locked(state.key, state.candidate)
 
-    def register_forced_request(self, request_id: int) -> bool:
-        if self.provider != "human":
-            return False
-        with self._lock:
-            state = self._request_states.get(request_id)
-            if (
-                state is None
-                or state.candidate is None
-                or state.candidate.diagnosis is None
-                or not state.force_save_requested
-            ):
-                return False
-            if not self._append_case_locked(
-                state.key,
-                state.candidate,
-                force=True,
-            ):
-                return False
-            self._request_states.pop(request_id, None)
-            self._attempt_requests = {
-                attempt_id: candidate_request_id
-                for attempt_id, candidate_request_id in self._attempt_requests.items()
-                if candidate_request_id != request_id
-            }
-            return True
 
     def _directory_for_key(self, key: CoachingExampleKey) -> Path:
         bucket_name = "__".join(
@@ -639,8 +591,6 @@ class CoachingExampleRegistry:
         self,
         key: CoachingExampleKey,
         candidate: CoachingExampleCase,
-        *,
-        force: bool = False,
     ) -> bool:
         try:
             validated_candidate = CoachingExampleCase.from_dict(
@@ -655,7 +605,7 @@ class CoachingExampleRegistry:
             return False
         bucket = self._buckets.get(key)
         existing_cases = [] if bucket is None else bucket.cases
-        if len(existing_cases) >= MAX_CASES_PER_BUCKET and not force:
+        if len(existing_cases) >= MAX_CASES_PER_BUCKET:
             self.logger.info("Coaching example bucket is full key=%s", key)
             return False
         target_directory = self._directory_for_key(key)
@@ -707,10 +657,9 @@ class CoachingExampleRegistry:
         )
         self._buckets[key] = updated_bucket
         self.logger.info(
-            "Registered coaching case key=%s size=%d forced=%s path=%s",
+            "Registered coaching case key=%s size=%d path=%s",
             key,
             len(updated_bucket.cases),
-            force,
             target_path,
         )
         return True

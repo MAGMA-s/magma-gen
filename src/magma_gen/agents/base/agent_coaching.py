@@ -109,7 +109,8 @@ class BaseAgentCoachingManager():
                     coaching_type=answer.coaching_type,
                 )
 
-                created.coaching_source = {"node_id": answer.fixed_node.id, "request_id": answer.coaching_request_id}
+                created.coaching_source = {**answer.source_metadata, "node_id": answer.fixed_node.id,
+                                           "request_id": answer.coaching_request_id}
                 created_nodes.append(created)
 
             self._finalize_coaching_answer(

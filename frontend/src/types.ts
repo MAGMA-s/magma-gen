@@ -28,6 +28,8 @@ export interface NodeDetail extends GraphNode {
     retries?: Data[];
     error?: string;
   }>;
+  execution_finished: boolean;
+  response_status: 'completed' | 'error';
   execution: Data;
   score: Data;
   coaching: Data;
@@ -55,4 +57,12 @@ export function stageLabel(stage: Stage): string {
   if (stage.text_only === undefined) return 'Type inconnu';
   if (!stage.text_only) return 'Action';
   return stage.text_only_validation === 'say_only' ? 'Texte · sans juge' : 'Texte · juge';
+}
+
+export interface ControlStatus {
+  available: boolean;
+  accepting: boolean;
+  reason: string;
+  coach_mode_active: boolean;
+  session_id: string | null;
 }

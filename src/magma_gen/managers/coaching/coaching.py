@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from magma_core.configs import CoachingExamplesConfig
 from magma_core.workers import PayloadWorker
-from magma_gen.graph import FixedAnswer, AgentNode, StageEndStatus
+from magma_gen.graph import FixedAnswer, AgentNode, StageEndStatus, NodeInjection, ReinjectionAnchor
+from magma_core.protocol.agent import AgentDecision
+from magma_gen.managers.counter import BaseCounterManager
 from magma_gen.coaching.remote import RemoteCoaching
 
 from magma_gen.coaching.coach_diagnosis import DiagnosisCoaching
@@ -58,12 +60,10 @@ class CoachingManager():
         remote: RemoteCoaching | None = None,
         coaching_resume: bool = False,
         examples_config: Optional[CoachingExamplesConfig] = None,
-        provider: str = "llm",
         agent_type: str = "remote",
     ) -> None:
         example_registry = CoachingExampleRegistry(
             examples_config or CoachingExamplesConfig(),
-            provider=provider,
             agent_type=agent_type,
         )
         self.shared_state = SharedCoachingState(
@@ -149,6 +149,64 @@ class CoachingManager():
             request_type,
             [step.to_diagnose_format() for step in steps],
         )
+
+    def submit_manual_intervention(
+        self,
+        node: AgentNode,
+        decision: AgentDecision,
+        reason: str,
+        expected_decision: str,
+        command_id: str,
+        counter_manager: BaseCounterManager,
+    ) -> int:
+        """Publish a supplied correction immediately, using normal success tracking."""
+        if node.is_bad() or node.is_internal_execution() or not node.execution_finished:
+            raise ValueError("Select an executed agent decision")
+        if node.step_summary is None:
+            raise ValueError("The decision has no execution summary")
+        if (bool(decision.say.strip()) == bool(decision.tool_calls)
+                or (decision.say and decision.tool_calls)):
+            raise ValueError("Supply either a nonempty say or tool calls")
+        if not reason.strip() or not expected_decision.strip():
+            raise ValueError("Reason and expected decision are required")
+        steps = self.router.extract_steps(node)
+        if not steps:
+            raise ValueError("The decision has no available diagnostic trajectory")
+        diagnosable = [step for step in steps if step.diagnosable]
+        decision_index = next((index for index, step in enumerate(diagnosable, 1)
+                               if step.node is node), None)
+        if decision_index is None:
+            raise ValueError("The selected decision is not diagnosable")
+        stage_id = node.get_stage_id()
+        stage = self._current_task_description["stages_description"][stage_id]
+        diagnosis = {"decision_index": decision_index, "reason": reason.strip(),
+                     "expected_decision": expected_decision.strip()}
+        request = CoachingRequest(
+            focus=RepairFocus.DIAGNOSIS, terminal_event=CoachingTerminalEvent.FAILURE,
+            terminal_node=node, target_node=node, stage_id=stage_id,
+            request_type=stage.get("request_type") or "unknown",
+            traj_id=[step.node.id for step in steps if step.in_current_stage],
+            steps=steps, status_dict=None,
+            source_metadata={"origin": "human", "command_id": command_id, "diagnosis": diagnosis},
+        )
+        reserved = False
+        try:
+            self.example_registry.prepare_request(request, stage["goal_description"])
+            self.example_registry.record_diagnosis(request.request_id, diagnosis)
+            injection = NodeInjection(
+                extra_keys={"kind": "replace_decision", "decision": decision.model_dump(mode="json")},
+                anchor=ReinjectionAnchor.FIXED_NODE,
+            )
+            counter_manager.count_coaching_per_stage(stage_id)
+            reserved = True
+            self.shared_state.complete_request(request, fixed_node=node, main=injection, prune_waiting=True)
+        except Exception:
+            self.example_registry.discard_request(request.request_id)
+            if reserved:
+                counter_manager.del_coaching_per_stage(stage_id, 1)
+            raise
+        self.logger.info("Manual intervention command=%s request=%d node=%d", command_id, request.request_id, node.id)
+        return request.request_id
 
     def dispatch_request(self, request: CoachingRequest) -> bool:
         try:

@@ -6,7 +6,8 @@ import '@xyflow/react/dist/style.css';
 import './style.css';
 import StagePanel from './StagePanel';
 import NodePanel from './NodePanel';
-import { stageLabel, type Stage, statusLabels, type GraphNode, type GraphUpdate } from './types';
+import { sendCommand } from './control';
+import { stageLabel, type Stage, statusLabels, type GraphNode, type GraphUpdate, type ControlStatus } from './types';
 
 type Circle = Node<{ label: string; status: string; coached: boolean }, 'circle'>;
 const CircleNode = memo(({ data, selected }: NodeProps<Circle>) => <div className={`circle ${data.status} ${selected ? 'selected' : ''}`} title={`${data.label} · ${statusLabels[data.status] ?? data.status}`}>
@@ -15,11 +16,65 @@ const CircleNode = memo(({ data, selected }: NodeProps<Circle>) => <div classNam
 </div>);
 const nodeTypes = { circle: CircleNode };
 
-interface Run { generation: string; id: string; name: string; status: string; scenario: string; target: string }
+interface Run { control?: ControlStatus | null; generation: string; id: string; name: string; status: string; scenario: string; target: string }
 
 function App() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [runId, setRunId] = useState('');
+  const [sessionId] = useState(() => crypto.randomUUID());
+  const [coachRunId, setCoachRunId] = useState<string | null>(null);
+  const [coachConfirmed, setCoachConfirmed] = useState(false);
+  const [modePending, setModePending] = useState(false);
+  const [controlError, setControlError] = useState('');
+  const coachLocked = modePending || coachConfirmed;
+  const liveRun = runs.find(run => run.status === 'running');
+  const coachUnavailable = !liveRun ? 'Aucune génération active'
+    : !liveRun.control?.available || !liveRun.control.accepting ? liveRun.control?.reason || 'Coach indisponible'
+    : liveRun.control.session_id && liveRun.control.session_id !== sessionId ? 'Un autre onglet est en mode Coach' : '';
+
+  async function toggleCoach() {
+    const target = coachConfirmed ? coachRunId : liveRun?.id;
+    if (!target) return;
+    setModePending(true); setControlError(''); setCoachRunId(target); setRunId(target);
+    try {
+      await sendCommand(target, { command_id: crypto.randomUUID(), session_id: sessionId,
+        kind: 'coach_mode', enabled: !coachConfirmed });
+      setCoachConfirmed(!coachConfirmed);
+      if (coachConfirmed) setCoachRunId(null);
+    } catch (error) { setControlError(error instanceof Error ? error.message : String(error)); }
+    finally { setModePending(false); }
+  }
+
+  useEffect(() => {
+    if (!coachRunId || (!coachConfirmed && !modePending)) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let lastPresence = Date.now();
+    const controller = new AbortController();
+    async function presence() {
+      try {
+        const response = await fetch(`/api/runs/${encodeURIComponent(coachRunId!)}/coach-presence`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId }), signal: controller.signal,
+        });
+        if (response.ok) lastPresence = Date.now();
+        if (response.status === 409 && !stopped && !modePending) {
+          setCoachConfirmed(false); setCoachRunId(null);
+          setControlError('La session Coach a expiré ou le run est terminé.');
+          return;
+        }
+      } catch { /* Presence expires automatically if the connection remains unavailable. */ }
+      if (!stopped && Date.now() - lastPresence >= 20000) {
+        setCoachConfirmed(false); setCoachRunId(null);
+        setControlError('Présence Coach expirée après 20 secondes sans connexion.');
+        return;
+      }
+      if (!stopped) timer = setTimeout(presence, 2000);
+    }
+    timer = setTimeout(presence, 2000);
+    return () => { stopped = true; controller.abort(); clearTimeout(timer); };
+  }, [coachRunId, coachConfirmed, modePending, sessionId]);
+
   const [stages, setStages] = useState<Stage[]>([]);
   const [selectedStage, setSelectedStage] = useState<number | null>(null);
   const [filter, setFilter] = useState('');
@@ -50,8 +105,9 @@ function App() {
     return () => { stopped = true; controller.abort(); clearTimeout(timer); };
   }, []);
   useEffect(() => {
+    if (coachLocked) return;
     if (!runs.some(run => run.id === runId)) setRunId(runs.find(run => run.status === 'running')?.id ?? runs.at(-1)?.id ?? '');
-  }, [runs, runId]);
+  }, [runs, runId, coachLocked]);
   const [graph, setGraph] = useState<Map<number, GraphNode>>(new Map());
   const [status, setStatus] = useState('running');
   const [error, setError] = useState('');
@@ -129,18 +185,24 @@ function App() {
     return () => { stopped = true; controller.abort(); clearTimeout(timeout); };
   }, [runId, runGeneration, refreshRevision]);
   const activeNode = selected === null ? undefined : graph.get(selected);
-  return <div className="app">
-    <header className="toolbar"><div className="brand">MAGMA <span>GEN / VIEWER</span></div>
+  return <div className={`app ${coachConfirmed ? 'coach-mode' : ''}`}>
+    <header className="toolbar"><div className="brand">MAGMA <span>GEN / {coachConfirmed ? 'COACH' : 'VIEWER'}</span></div>
       <div className="run-status"><i className={status === 'running' ? 'live' : ''} />{status === 'running' ? 'Génération en cours' : status === 'interrupted' ? 'Génération interrompue' : status === 'unsupported' ? 'Format non pris en charge' : status === 'incomplete' ? 'Sauvegarde incomplète' : 'Génération terminée'}<span>{graph.size} nœuds</span></div>
+      <button className="coach-toggle" aria-pressed={coachConfirmed} disabled={modePending || (!coachConfirmed && !!coachUnavailable)}
+        title={coachUnavailable || 'Les quotas de continuation restent inchangés'} onClick={() => void toggleCoach()}>
+        {modePending ? 'Confirmation…' : coachConfirmed ? 'Revenir au Viewer' : 'Passer en Coach'}
+      </button>
       <button onClick={() => flow.current?.fitView({ padding: 0.15, duration: 250 })}>Recentrer</button>
     </header>
     <div className="run-picker">
-      <input aria-label="Filtrer les runs" placeholder="Scénario ou définition…" value={filter} onChange={event => setFilter(event.target.value)} />
-      <select aria-label="Run" value={runId} onChange={event => setRunId(event.target.value)}>
+      <input disabled={coachLocked} aria-label="Filtrer les runs" placeholder="Scénario ou définition…" value={filter} onChange={event => setFilter(event.target.value)} />
+      <select disabled={coachLocked} aria-label="Run" value={runId} onChange={event => setRunId(event.target.value)}>
         {!runs.length && <option value="">Aucun run</option>}
         {runs.filter(run => run.id === runId || `${run.scenario} ${run.target} ${run.name}`.toLowerCase().includes(filter.toLowerCase())).map(run => <option key={run.id} value={run.id}>{run.scenario} / {run.target} — {run.name} ({run.status})</option>)}
-      </select><button onClick={() => void refresh()}>Actualiser</button>
+      </select><button disabled={coachLocked} onClick={() => void refresh()}>Actualiser</button>
     </div>
+    {controlError && <div className="connection" role="alert">{controlError}</div>}
+    {!coachConfirmed && coachUnavailable && <div className="notice">{coachUnavailable}</div>}
     {catalogError && <div className="connection">{catalogError}</div>}
     {error && <div className="connection" role="status">{error}</div>}
     <main><div className="canvas">
@@ -159,7 +221,7 @@ function App() {
       </ReactFlow>
       {graph.size === 0 && <div className="empty"><div className="empty-circle">…</div><h2>En attente de la première décision</h2><p>L’arbre apparaîtra à mesure que les réponses arrivent.</p></div>}
       <div className="legend"><span><i className="ongoing" />En cours</span><span><i className="finished" />Fini</span><span><i className="optimal" />Fin de stage</span><span><i className="suboptimal" />Sous-optimal</span><span><i className="error" />Échec</span><span><i className="unassessed" />Non évalué</span></div>
-    </div>{selectedStage !== null && stages[selectedStage] && <StagePanel stage={stages[selectedStage]} index={selectedStage} onClose={() => setSelectedStage(null)} />}{activeNode && <NodePanel stage={activeNode.stage_id == null ? undefined : stages[activeNode.stage_id]} key={`${runId}:${activeNode.id}`} runId={runId} node={activeNode} onClose={() => setSelected(null)} />}</main>
+    </div>{selectedStage !== null && stages[selectedStage] && <StagePanel stage={stages[selectedStage]} index={selectedStage} onClose={() => setSelectedStage(null)} />}{activeNode && <NodePanel stage={activeNode.stage_id == null ? undefined : stages[activeNode.stage_id]} key={`${runId}:${activeNode.id}`} runId={runId} node={activeNode} coachMode={coachConfirmed && runId === coachRunId} sessionId={sessionId} onClose={() => setSelected(null)} />}</main>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Union
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from magma_core.protocol.agent import JsonObject
 
 from magma_core.simulation.data_structures import Situation
 from .data_structure import NodeInjection
@@ -51,3 +52,4 @@ class FixedAnswer:
 
     main: Optional[NodeInjection] = None # the main correction
     extras: list[NodeInjection] = field(default_factory=list)
+    source_metadata: JsonObject = field(default_factory=dict)

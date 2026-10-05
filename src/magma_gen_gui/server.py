@@ -13,6 +13,9 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from magma_gen.observation.observer import GraphEvent
+from magma_gen.observation.control import (
+    VIEWER_PROTOCOL_VERSION, CoachPresence, CommandResult, ControlStatus, ViewerCommand,
+)
 from .catalog import RunCatalog
 
 
@@ -34,6 +37,8 @@ class EventData(BaseModel):
 class Batch(BaseModel):
     sequence: int = Field(ge=1)
     events: list[EventData]
+    control_status: ControlStatus
+    results: list[CommandResult] = Field(default_factory=list)
 
 
 class Completion(BaseModel):
@@ -66,7 +71,7 @@ def create_app(output_dir: Path) -> FastAPI:
 
     @app.get('/api/health')
     def health() -> dict[str, Any]:
-        return {'service': 'magma-gen-viewer', 'protocol': 1}
+        return {'service': 'magma-gen-viewer', 'protocol': VIEWER_PROTOCOL_VERSION}
 
     @app.get('/api/runs')
     def runs() -> list[dict[str, Any]]:
@@ -86,9 +91,33 @@ def create_app(output_dir: Path) -> FastAPI:
         return {'ok': True}
 
     @app.post('/api/runs/{run_id}/events')
-    def events(run_id: str, batch: Batch) -> dict[str, bool]:
+    def events(run_id: str, batch: Batch) -> dict[str, Any]:
         try:
-            catalog.batch(run_id, batch.sequence, [GraphEvent(item.kind, item.key, item.data) for item in batch.events])
+            delivery = catalog.batch(run_id, batch.sequence,
+                                     [GraphEvent(item.kind, item.key, item.data) for item in batch.events],
+                                     batch.control_status, batch.results)
+        except (ValueError, KeyError) as error:
+            raise HTTPException(409, str(error)) from error
+        return delivery.model_dump(mode='json')
+
+    @app.post('/api/runs/{run_id}/commands', status_code=202)
+    def command(run_id: str, request: ViewerCommand) -> dict[str, Any]:
+        try:
+            return catalog.submit_command(run_id, request)
+        except (ValueError, KeyError) as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.get('/api/runs/{run_id}/commands/{command_id}')
+    def command_result(run_id: str, command_id: str) -> dict[str, Any]:
+        try:
+            return catalog.command_result(run_id, command_id)
+        except KeyError as error:
+            raise HTTPException(404, 'Command or run missing') from error
+
+    @app.post('/api/runs/{run_id}/coach-presence')
+    def presence(run_id: str, request: CoachPresence) -> dict[str, bool]:
+        try:
+            catalog.coach_presence(run_id, request.session_id)
         except (ValueError, KeyError) as error:
             raise HTTPException(409, str(error)) from error
         return {'ok': True}

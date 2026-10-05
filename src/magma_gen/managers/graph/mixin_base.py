@@ -50,6 +50,7 @@ class GraphManagerMixin(ABC):
     paraphrasing_lock: threading.Lock
     pending_instruction_releases: int
 
+    nodes_by_id: Dict[int, AgentNode]
     running: Dict[int, AgentNode]
     running_lock: threading.Lock
 

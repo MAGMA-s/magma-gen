@@ -60,6 +60,7 @@ class GraphManager(
         self.pending_instruction_releases = 0
 
         self.running: Dict[int, AgentNode] = {}
+        self.nodes_by_id: Dict[int, AgentNode] = {}
         self.running_lock = threading.Lock()
 
         self.update = False

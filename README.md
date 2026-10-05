@@ -56,6 +56,38 @@ magma-gen viewer --output-dir ./output
 Open `http://127.0.0.1:8900`. Dataset export requires the selected agent's export
 plugin to be installed in the same Python environment as MAGMA-GEN.
 
+### Correct an active generation
+
+Start the viewer **before** launching the run. With `coaching.enabled: true` and
+an agent announcing correction reinjection support (`full-history-agent`, except
+Llama), switch **Viewer → Coach**. The active run is selected and the run picker is locked. Only one browser tab can hold Coach mode.
+
+Select a completed agent decision and choose **Créer une alternative**. Enter
+either a nonempty `say` or one or more tool calls (robot, tool name, JSON object
+arguments), plus the diagnostic reason and expected decision. The runner derives
+the decision index and reconstructs the trajectory from its own graph. Invalid
+responses and internal execution nodes cannot be corrected.
+
+Corrections are classified as `failure:diagnosis`. They enter the ordinary
+reinjection path immediately, without a coach LLM call. They preserve the input
+memory, attributes and skill snapshot and retain the original branch. Redundant
+LLM requests still waiting to start can be pruned; running requests and completed
+corrections are preserved. Accepted interventions retain their command ID,
+source node and diagnosis in `coaching_source` in the exported graph.
+
+Coach mode keeps the run alive and suspends the inactivity watchdog. Presence is
+renewed every two seconds and expires after twenty seconds without renewal.
+Returning to Viewer restores ordinary termination. Accepted corrections continue
+even after presence expires; fatal manager errors still stop the run. A finished
+run cannot be reopened, and existing stage quotas may stop an alternative before
+the final stage.
+
+Successful corrected branches use the existing few-shot cache. Set
+`coaching.examples.register_successful: true` to enable registration and
+`use_for_automatic: true` to reuse examples. There is no forced save: failures are
+not saved, the five-case group limit remains, and schemas stay unchanged
+(`coaching_examples` v6, `suboptimal_examples` v1, saved graphs v2.0).
+
 See the [official documentation](https://magma-rob.github.io/docs/intro) for
 configuration, generation examples, agent setup, and custom scenario packages.
 

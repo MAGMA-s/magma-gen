@@ -1,9 +1,40 @@
-"""Coaching session wiring; no backend or HTTP server is started."""
-from types import SimpleNamespace
+"""Manual coaching, graph reinjection, cache and in-process HTTP integration."""
+import json
+import logging
+from pathlib import Path
+from queue import Queue
+import sys
+from importlib.util import module_from_spec, spec_from_file_location
+from dataclasses import replace
+from types import SimpleNamespace, ModuleType
 from unittest.mock import Mock
+from time import monotonic, sleep
 
+import pytest
+from fastapi.testclient import TestClient
+
+from magma_core.configs import CoachingExamplesConfig
 from magma_core.protocol.agent_coaching import CoachingSessionConfig
 from magma_gen.coaching.remote import RemoteCoaching
+from magma_core.protocol.agent import AgentDecision, AgentRequest, ToolCall
+from magma_core.simulation.agents import BadAgentAnswer, ValidAgentAnswer
+from magma_core.simulation.data_structures import Situation, StageState, StageSuccess, UserInstruction
+from magma_core.simulation.skills import SkillStateRef
+from magma_gen.agents.base.agent_coaching import BaseAgentCoachingManager
+from magma_gen.coaching.coach_structure import CoachingTerminalEvent
+from magma_gen.coaching.examples import CoachingExampleRegistry
+from magma_gen.graph import AgentNode, CompleteSituationNode, StepStatusSummary
+from magma_gen.managers import GraphManager
+from magma_gen.managers.coaching.coaching import CoachingManager
+from magma_gen.managers.counter import BaseCounterManager
+from magma_gen.managers.counter.trajectories import FinishedTrajectory
+from magma_gen.observation.client import ViewerClient
+from magma_gen.observation.control import CommandResult, ControlStatus, ViewerCommand
+from magma_gen.runners.base_gen_runner import GenerationRunner
+from magma_gen.storage.records import candidate_record
+from magma_gen.storage.reader import SavedGraph
+from magma_gen_gui.control import RunControl
+from magma_gen_gui.server import create_app
 
 
 def test_remote_coaching_configures_and_closes_its_session(monkeypatch):
@@ -12,7 +43,7 @@ def test_remote_coaching_configures_and_closes_its_session(monkeypatch):
     delete = Mock(return_value=response)
     monkeypatch.setattr('magma_gen.coaching.remote.requests.put', put)
     monkeypatch.setattr('magma_gen.coaching.remote.requests.delete', delete)
-    config = CoachingSessionConfig(provider='human', endpoint='http://human.example')
+    config = CoachingSessionConfig(backends={'default': {'type': 'ollama', 'endpoint': 'http://llm.example', 'default_model': 'model'}})
     coaching = RemoteCoaching('http://agent.example/', ['failure'], 'run/a', config, Mock())
     try:
         assert put.call_args.args == ('http://agent.example/v1/coaching/sessions/run%2Fa',)
@@ -22,3 +53,409 @@ def test_remote_coaching_configures_and_closes_its_session(monkeypatch):
         coaching.close()
     coaching.close()
     delete.assert_called_once_with('http://agent.example/v1/coaching/sessions/run%2Fa', timeout=360)
+
+
+@pytest.fixture
+def manual_run(tmp_path):
+    counters = BaseCounterManager.create(nb_branch=1, max_launch=3)
+    worker = Mock()
+    worker.get_capacity.return_value = 1
+    manager = CoachingManager(worker, coaching_resume=True, agent_type='full-history-agent',
+        examples_config=CoachingExamplesConfig(register_successful=True, use_for_automatic=True,
+                                              cache_dir=str(tmp_path)))
+    manager.set_descriptions({'stages_description': [{'stage_name': 'First',
+        'goal_description': 'Finish the instruction', 'request_type': 'simple'}]}, [], scenario_id='manual')
+    graph = GraphManager(counters, None)
+    nodes = []
+    parent = None
+    for index in range(3):
+        situation = CompleteSituationNode(Situation(memory={'history': [], 'memory_list': ['rule']},
+            attributes={'original': index}, instruction=UserInstruction(f'Instruction {index}')),
+            stage_id=0, parent=parent, skill_state_ref=SkillStateRef(index + 1))
+        if parent is None:
+            graph.root_nodes.append(situation)
+        else:
+            parent.add_child(situation)
+        node = AgentNode(situation, graph.get_new_node_id(),
+            ValidAgentAnswer(say=f'Original {index}', calls=[], source_node_id=situation.get_id(),
+                             agent_step_id=situation.get_step_level()))
+        situation.add_child(node)
+        node.set_step_summary(StepStatusSummary([], StageSuccess.ONGOING, StageState.OPTIMAL, 0, 0))
+        graph.add_new_running_nodes([node])
+        graph.node_ended(node.id)
+        nodes.append(node)
+        parent = node
+    end_manager = SimpleNamespace(counter_manager=counters, coaching_manager=manager, coaching_pending=Queue())
+    reinjection = BaseAgentCoachingManager(graph, end_manager, logging.getLogger('TEST'))
+    counters.set_coaching_success_callback(manager.example_registry.register_successful_attempts)
+    try:
+        yield SimpleNamespace(manager=manager, counters=counters, graph=graph, nodes=nodes,
+                              worker=worker, reinjection=reinjection, end_manager=end_manager, cache=tmp_path)
+    finally:
+        graph.thread_running = False
+        counters.trajectory_available.set()
+        graph.thread.join(timeout=2)
+
+
+@pytest.mark.parametrize('decision', [
+    AgentDecision(say='Corrected message'),
+    AgentDecision(tool_calls=[ToolCall(name='pick', target_robot_name='left', arguments={'object': 'cup'})]),
+    AgentDecision(tool_calls=[ToolCall(name='pick', target_robot_name='left'),
+                             ToolCall(name='place', target_robot_name='right', arguments={'target': 'table'})]),
+])
+def test_manual_intervention_reuses_input_and_agent_materialization(manual_run, decision, monkeypatch):
+    run = manual_run
+    node = run.nodes[-1]
+    request_id = run.manager.submit_manual_intervention(node, decision, 'Wrong choice', 'Use this choice',
+                                                       'manual-command', run.counters)
+    assert run.manager.shared_state.get_pending_summary() == (0, 0, 1)
+    assert run.counters.get_stage_progress(0).coaching == 1
+    run.worker.submit.assert_not_called()
+    answer, = run.manager.shared_state.get_waiting_answer()
+    assert answer.coaching_request_id == request_id
+    assert answer.source_metadata['diagnosis']['decision_index'] == 3
+    run.reinjection.add_coaching_nodes([answer])
+    alternative = run.end_manager.coaching_pending.get_nowait()
+    assert alternative.parent.situation.memory == node.parent.situation.memory
+    assert alternative.parent.situation.memory is not node.parent.situation.memory
+    assert alternative.parent.situation.attributes == node.parent.situation.attributes
+    assert alternative.parent.get_skill_state_ref() == node.parent.get_skill_state_ref()
+    assert alternative.parent.situation.instruction.get_content() == node.parent.situation.instruction.get_content()
+    assert alternative.parent in run.nodes[-2].alternatives
+    assert node in node.parent.childs
+    assert run.counters.get_stage_progress(0).coaching == 0
+    assert run.counters.get_stage_progress(0).pending == 1
+
+    # Use the actual agent correction path without loading model weights.
+    agent_source = Path(__file__).resolve().parents[2] / 'agents/full-history-agent/src'
+    monkeypatch.syspath_prepend(str(agent_source))
+    # These model clients are not used by the correction path and need optional
+    # model dependencies. Keep those imports isolated from this integration test.
+    for model, name in [('harmony', 'HarmonyCommander'), ('magma', 'MagmaCommander'),
+                        ('llama', 'LlamaCommander'), ('qwen', 'QwenCommander')]:
+        module = ModuleType(f'full_history_agent.runtime.clients.{model}')
+        module.__path__ = [str(agent_source / 'full_history_agent/runtime/clients' / model)]
+        setattr(module, name, type(name, (), {}))
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    loading = ModuleType('full_history_agent.runtime.clients.loading')
+    loading.detect_format = Mock(side_effect=AssertionError('No model loading during correction'))
+    monkeypatch.setitem(sys.modules, loading.__name__, loading)
+    spec = spec_from_file_location('full_history_agent.runtime.correction_test', agent_source / 'full_history_agent/runtime/agent.py')
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    runtime = module.Runtime.__new__(module.Runtime)
+    runtime.commander = Mock()
+    runtime.commander.exchanges = []
+    runtime.commander.input_elements = [{}]
+    runtime.commander._format_batch.return_value = ['prompt']
+    runtime.commander.format_coached_response.side_effect = lambda answer: (answer, json.dumps(answer))
+    request = AgentRequest(request_id='materialize', inputs=[alternative.parent.agent_input()])
+    runtime.validate_request(request)
+    output, = runtime.process(request)
+    assert output.status == 'completed'
+    assert output.output == decision
+    runtime.commander.process_batched_entry.assert_not_called()
+    alternative.apply_agent_output(output)
+    run.graph.add_new_running_nodes([alternative])
+    alternative.set_step_summary(StepStatusSummary([], StageSuccess.FINISH, StageState.OPTIMAL,
+                                                  len(decision.tool_calls), 0))
+    run.graph.node_ended(alternative.id)
+    assert candidate_record(alternative).coaching_source == {
+        'origin': 'human', 'command_id': 'manual-command', 'node_id': node.id, 'request_id': request_id,
+        'diagnosis': {'decision_index': 3, 'reason': 'Wrong choice', 'expected_decision': 'Use this choice'},
+    }
+    assert not list(run.cache.rglob('*.json'))
+    run.counters.add_finished_node(FinishedTrajectory(None, alternative, optimal=True))
+    paths = list(run.cache.rglob('*.json'))
+    assert len(paths) == 1
+    assert json.loads(paths[0].read_text())['schema_version'] == 6
+    registry = CoachingExampleRegistry(run.manager.example_registry.config, agent_type='full-history-agent')
+    registry.configure_scenario('manual', ['First'])
+    requests = run.manager.router.build_requests(node, CoachingTerminalEvent.FAILURE, None, [])
+    # An old boundary does not prevent the cache from being reloaded by a later request.
+    assert requests == []  # Original node was diagnosed by reinjection.
+    assert len(registry._buckets) == 1
+    assert len(next(iter(registry._buckets.values())).cases) == 1
+    exported = run.cache / 'graph'
+    exported.mkdir()
+    run.graph.export(str(exported))
+    (exported / 'config.json').write_text(json.dumps({'schema_version': '2.0', 'export_complete': True,
+        'roots': [root.storage_id for root in run.graph.root_nodes]}))
+    saved = SavedGraph(exported)
+    assert saved.candidates[alternative.id].coaching_source == alternative.coaching_source
+    assert saved.candidate_inputs[alternative.id].memory == node.parent.situation.memory
+
+
+@pytest.mark.parametrize('boundary', [False, True])
+def test_manual_index_respects_previous_diagnostic_boundary(manual_run, boundary):
+    if boundary:
+        manual_run.nodes[1].mark_trajectory_diagnostic_applied()
+    manual_run.manager.submit_manual_intervention(manual_run.nodes[-1], AgentDecision(say='fix'),
+        'reason', 'expected', 'index', manual_run.counters)
+    answer, = manual_run.manager.shared_state.get_waiting_answer()
+    assert answer.source_metadata['diagnosis']['decision_index'] == (2 if boundary else 3)
+    # A replacement decision itself can be corrected again.
+    manual_run.nodes[-1].mark_created_by_coaching('failure:diagnosis', 'fixed_node')
+    manual_run.manager.submit_manual_intervention(manual_run.nodes[-1], AgentDecision(say='again'),
+        'reason', 'expected', 'second', manual_run.counters)
+    assert manual_run.manager.shared_state.get_pending_summary() == (0, 0, 1)
+
+
+def test_manual_pruning_preserves_running_requests_and_completed_answers(manual_run):
+    run = manual_run
+    node = run.nodes[-1]
+    waiting, = run.manager.router.build_requests(node, CoachingTerminalEvent.FAILURE, None, [])
+    running, = run.manager.router.build_requests(node, CoachingTerminalEvent.FAILURE, None, [])
+    run.manager.shared_state.add_novel_trajectory(running)
+    assert run.manager.shared_state.take_next_request(1) == running
+    run.manager.shared_state.add_novel_trajectory(waiting)
+    run.counters.count_coaching_per_stage(0, 2)
+    run.manager.submit_manual_intervention(node, AgentDecision(say='first'), 'r', 'e', 'first', run.counters)
+    run.manager.submit_manual_intervention(node, AgentDecision(say='second'), 'r', 'e', 'second', run.counters)
+    assert run.manager.shared_state.get_pending_summary() == (0, 1, 2)
+    assert run.manager.shared_state.running_requests[running.request_id] is running
+    answers = run.manager.shared_state.get_waiting_answer()
+    assert [answer.traj_solved for answer in answers] == [2, 1]
+    run.reinjection.add_coaching_nodes(answers)
+    assert run.counters.get_stage_progress(0).coaching == 1
+    run.manager.shared_state.abort_request(running, fixed_node=node)
+    run.reinjection.add_coaching_nodes(run.manager.shared_state.get_waiting_answer())
+    assert run.counters.get_stage_progress(0).coaching == 0
+
+
+@pytest.mark.parametrize('invalid', ['running', 'bad', 'internal', 'missing_summary', 'empty', 'mixed', 'reason', 'expected'])
+def test_manual_rejects_invalid_input_before_reservation(manual_run, invalid):
+    node = manual_run.nodes[-1]
+    decision = AgentDecision(say='fix')
+    reason, expected = 'r', 'e'
+    if invalid == 'running':
+        node.execution_finished = False
+    elif invalid == 'bad':
+        node.answer = BadAgentAnswer('', '', 'invalid', 0, 0)
+    elif invalid == 'internal':
+        node.mark_internal_execution()
+    elif invalid == 'missing_summary':
+        node.step_summary = None
+    elif invalid == 'empty':
+        decision = AgentDecision(say=' ')
+    elif invalid == 'mixed':
+        decision = AgentDecision(say=' ', tool_calls=[ToolCall(name='pick', target_robot_name='left')])
+    elif invalid == 'reason':
+        reason = ' '
+    elif invalid == 'expected':
+        expected = ' '
+    with pytest.raises(ValueError):
+        manual_run.manager.submit_manual_intervention(node, decision, reason, expected, 'invalid', manual_run.counters)
+    assert manual_run.counters.get_stage_progress(0).coaching == 0
+    assert manual_run.manager.shared_state.get_pending_summary() == (0, 0, 0)
+    assert not manual_run.manager.example_registry._request_states
+
+
+def test_manual_rolls_back_candidate_and_counter_on_publication_failure(manual_run, monkeypatch):
+    monkeypatch.setattr(manual_run.manager.shared_state, 'complete_request', Mock(side_effect=RuntimeError('publication')))
+    with pytest.raises(RuntimeError, match='publication'):
+        manual_run.manager.submit_manual_intervention(manual_run.nodes[-1], AgentDecision(say='fix'),
+            'r', 'e', 'rollback', manual_run.counters)
+    assert manual_run.counters.get_stage_progress(0).coaching == 0
+    assert not manual_run.manager.example_registry._request_states
+
+
+@pytest.mark.parametrize('register', [False, True])
+def test_manual_cache_requires_success_and_respects_bucket_limit(manual_run, register):
+    run = manual_run
+    run.manager.example_registry.config = replace(run.manager.example_registry.config, register_successful=register)
+    for index in range(7):
+        request_id = run.manager.submit_manual_intervention(run.nodes[-1], AgentDecision(say=f'fix {index}'),
+            f'reason {index}', f'expected {index}', str(index), run.counters)
+        run.manager.example_registry.bind_attempt(index, request_id)
+        if index != 0:  # Failed first attempt must never be saved.
+            run.manager.example_registry.register_successful_attempts({index})
+        assert len(list(run.cache.rglob('*.json'))) == (min(index, 5) if register else 0)
+
+
+def test_graph_index_retains_completed_nodes_and_resets(manual_run):
+    graph = manual_run.graph
+    assert graph.get_node(manual_run.nodes[0].id) is manual_run.nodes[0]
+    assert not graph.running
+    with pytest.raises(ValueError, match='Unknown agent node'):
+        graph.get_node(999)
+    graph.reset()
+    with pytest.raises(ValueError, match='Unknown agent node'):
+        graph.get_node(manual_run.nodes[0].id)
+
+
+def test_control_ownership_expiration_idempotency_and_shutdown(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr('magma_gen_gui.control.monotonic', lambda: now[0])
+    control = RunControl()
+    control.exchange(ControlStatus(available=True), [])
+    enable = ViewerCommand(command_id='enable', session_id='tab', kind='coach_mode', enabled=True)
+    assert control.submit(enable)['status'] == 'pending'
+    assert control.exchange(ControlStatus(available=True), []).commands == [enable]
+    with pytest.raises(ValueError, match='Another tab'):
+        control.submit(enable.model_copy(update={'command_id': 'other', 'session_id': 'other'}))
+    control.exchange(ControlStatus(available=True, coach_mode_active=True, session_id='tab'),
+                     [CommandResult(command_id='enable', status='accepted')])
+    assert control.submit(enable)['status'] == 'accepted'
+    with pytest.raises(ValueError, match='different content'):
+        control.submit(enable.model_copy(update={'enabled': False}))
+    now[0] = 119.0
+    control.presence('tab')
+    now[0] = 138.0
+    control.expire_presence()
+    assert control.status.coach_mode_active
+    now[0] = 139.0
+    control.expire_presence()
+    assert not control.status.coach_mode_active
+    with pytest.raises(ValueError, match='no longer active'):
+        control.presence('tab')
+    control.close()
+    control.exchange(ControlStatus(available=True, coach_mode_active=True, session_id='tab'), [])
+    assert not control.status.accepting
+    with pytest.raises(ValueError, match='stopped accepting'):
+        control.submit(enable.model_copy(update={'command_id': 'late'}))
+
+
+def test_runner_confirmed_hold_expires_and_closed_transport_rejects(manual_run, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr('magma_gen.runners.base_gen_runner.time', SimpleNamespace(monotonic=lambda: now[0]))
+    client = ViewerClient('http://unused', {'run_id': 'run'})
+    client.session_id, client.present_until = 'tab', 120.0
+    client.commands.append(ViewerCommand(command_id='on', session_id='tab', kind='coach_mode', enabled=True))
+    runner = SimpleNamespace(viewer_client=client, manual_coaching_available=True, coach_mode_active=False,
+        coach_session_id=None, coach_present_until=0.0, coaching_manager=manual_run.manager,
+        data_manager=manual_run.graph, counter_manager=manual_run.counters,
+        agent_manager=SimpleNamespace(still_running=lambda: True, has_coaching_pending=lambda: False),
+        progress_logger=Mock(), _task_description={'stages_description': [{}]})
+    monkeypatch.setattr(manual_run.graph, 'keep_alive', lambda: False)
+    monkeypatch.setattr(manual_run.counters, 'all_stage_done', lambda stages: True)
+    assert GenerationRunner._process_viewer_commands(runner)
+    assert client.results['on'].status == 'accepted'
+    assert client.control_status.coach_mode_active
+    assert GenerationRunner.keep_alive(runner)
+    manual_run.manager.shared_state.set_fatal_error(RuntimeError('fatal manager'))
+    with pytest.raises(RuntimeError, match='fatal manager'):
+        GenerationRunner.keep_alive(runner)
+    manual_run.manager.shared_state.fatal_error = None
+    now[0] = 120.0
+    assert GenerationRunner._process_viewer_commands(runner)
+    assert not GenerationRunner.keep_alive(runner)
+    client.commands.append(ViewerCommand(command_id='late', session_id='tab', kind='coach_mode', enabled=True))
+    client.stop_accepting()
+    assert client.results['late'].status == 'rejected'
+    assert client.take_commands()[0] == []
+    assert not client.control_status.accepting
+
+
+def test_viewer_http_commands_wait_for_ack_and_reject_other_runs(tmp_path):
+    app = create_app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get('/api/health').json()['protocol'] == 2
+        metadata = {'run_id': 'run', 'path': str(tmp_path / 'generation'), 'scenario': 'manual',
+                    'target': 'simple', 'target_kind': 'task', 'schema_version': '2.0'}
+        assert client.post('/api/runs', json=metadata).status_code == 200
+        batch = {'sequence': 1, 'events': [], 'control_status': ControlStatus(available=True).model_dump(), 'results': []}
+        assert client.post('/api/runs/run/events', json=batch).status_code == 200
+        command = ViewerCommand(command_id='on', session_id='tab', kind='coach_mode', enabled=True).model_dump()
+        assert client.post('/api/runs/run/commands', json=command).json()['status'] == 'pending'
+        assert client.post('/api/runs/foreign/commands', json=command).status_code == 409
+        batch['sequence'] = 2
+        delivered = client.post('/api/runs/run/events', json=batch).json()
+        assert delivered['commands'] == [command]
+        batch['sequence'] = 3
+        assert client.post('/api/runs/run/events', json=batch).json()['commands'] == [command]
+        batch['control_status'] = ControlStatus(available=True, coach_mode_active=True, session_id='tab').model_dump()
+        batch['results'] = [CommandResult(command_id='on', status='accepted').model_dump()]
+        batch['sequence'] = 4
+        assert not client.post('/api/runs/run/events', json=batch).json()['commands']
+        assert client.get('/api/runs/run/commands/on').json()['status'] == 'accepted'
+        assert client.post('/api/runs/run/commands', json=command).json()['status'] == 'accepted'
+        assert client.post('/api/runs/run/coach-presence', json={'session_id': 'tab'}).status_code == 200
+        assert client.post('/api/runs/run/coach-presence', json={'session_id': 'foreign'}).status_code == 409
+        batch['control_status'] = ControlStatus(available=True, accepting=False).model_dump()
+        batch['sequence'] = 5
+        client.post('/api/runs/run/events', json=batch)
+        command['command_id'] = 'late'
+        assert client.post('/api/runs/run/commands', json=command).status_code == 409
+
+
+@pytest.mark.parametrize('node_kind', ['valid', 'unknown', 'running', 'internal', 'invalid', 'missing_snapshot'])
+def test_runner_authoritatively_validates_manual_commands(manual_run, node_kind):
+    run = manual_run
+    node = run.nodes[-1]
+    client = ViewerClient('http://unused', {'run_id': 'run'})
+    client.session_id, client.present_until = 'tab', monotonic() + 20
+    if node_kind == 'running':
+        node.execution_finished = False
+    elif node_kind == 'internal':
+        node.mark_internal_execution()
+    elif node_kind == 'invalid':
+        node.answer = BadAgentAnswer('', '', 'invalid', 0, 0)
+    snapshots = Mock()
+    if node_kind == 'missing_snapshot':
+        snapshots.get_saved_node_dict.side_effect = RuntimeError('Snapshot unavailable')
+    runner = SimpleNamespace(viewer_client=client, manual_coaching_available=True, coach_mode_active=True,
+        coach_session_id='tab', coach_present_until=client.present_until, data_manager=run.graph,
+        coaching_manager=run.manager, counter_manager=run.counters,
+        tools_executor=SimpleNamespace(env_execution_manager=snapshots),
+        agent_manager=SimpleNamespace(skill_manager=Mock()))
+    client.commands.append(ViewerCommand(command_id='correct', session_id='tab', kind='intervention',
+        node_id=999 if node_kind == 'unknown' else node.id,
+        decision=AgentDecision(say='corrected'), reason='reason', expected_decision='expected'))
+    GenerationRunner._process_viewer_commands(runner)
+    assert client.results['correct'].status == ('accepted' if node_kind == 'valid' else 'rejected')
+    assert run.counters.get_stage_progress(0).coaching == (1 if node_kind == 'valid' else 0)
+
+
+def test_http_transport_retransmission_creates_only_one_intervention(manual_run, monkeypatch):
+    run = manual_run
+    app = create_app(run.cache)
+    viewer = ViewerClient('http://testserver', {'run_id': 'run'})
+    runner = SimpleNamespace(viewer_client=viewer, manual_coaching_available=True,
+        coach_mode_active=False, coach_session_id=None, coach_present_until=0.0,
+        data_manager=run.graph, coaching_manager=run.manager, counter_manager=run.counters,
+        tools_executor=SimpleNamespace(env_execution_manager=Mock()),
+        agent_manager=SimpleNamespace(skill_manager=Mock()))
+    with TestClient(app) as http:
+        http.post('/api/runs', json={'run_id': 'run', 'path': str(run.cache / 'generation'),
+            'scenario': 'manual', 'target': 'simple', 'target_kind': 'task', 'schema_version': '2.0'})
+        monkeypatch.setattr('magma_gen.observation.client.requests.post', http.post)
+        viewer.set_control_status(ControlStatus(available=True))
+        viewer.apply([])
+        viewer.thread.start()
+        try:
+            deadline = monotonic() + 10
+            while not app.state.catalog.controls['run'].status.available:
+                assert monotonic() < deadline
+                sleep(.01)
+            mode = ViewerCommand(command_id='enable', session_id='tab', kind='coach_mode', enabled=True)
+            assert http.post('/api/runs/run/commands', json=mode.model_dump()).status_code == 202
+            while http.get('/api/runs/run/commands/enable').json()['status'] == 'pending':
+                assert monotonic() < deadline
+                GenerationRunner._process_viewer_commands(runner)
+                sleep(.01)
+            command = ViewerCommand(command_id='human', session_id='tab', kind='intervention',
+                node_id=run.nodes[-1].id, decision=AgentDecision(say='fixed'), reason='r', expected_decision='e')
+            assert http.post('/api/runs/run/commands', json=command.model_dump()).json()['status'] == 'pending'
+            assert http.post('/api/runs/run/commands', json=command.model_dump()).json()['status'] == 'pending'
+            while http.get('/api/runs/run/commands/human').json()['status'] == 'pending':
+                assert monotonic() < deadline
+                GenerationRunner._process_viewer_commands(runner)
+                sleep(.01)
+            assert http.post('/api/runs/run/commands', json=command.model_dump()).json()['status'] == 'accepted'
+            assert run.manager.shared_state.get_pending_summary() == (0, 0, 1)
+            assert run.counters.get_stage_progress(0).coaching == 1
+            run.worker.submit.assert_not_called()
+        finally:
+            viewer.stop_accepting()
+            viewer.close(completed=False)
+        assert not viewer.thread.is_alive()
+        assert not viewer.failed.is_set()
+
+
+@pytest.mark.parametrize('flag', ['--coaching-provider', '--coaching-endpoint'])
+def test_cli_rejects_retired_human_provider_flags(monkeypatch, flag):
+    from magma_gen.launch import parse_args
+    monkeypatch.setattr(sys, 'argv', ['magma-gen', flag, 'old'])
+    with pytest.raises(SystemExit):
+        parse_args()

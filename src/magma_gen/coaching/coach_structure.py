@@ -8,6 +8,7 @@ from magma_gen.graph import AgentNode, StepStatusSummary
 
 from magma_core.simulation.data_structures import RobotToolStatus, ToolErrorFlag
 from magma_core.simulation.agents import AgentAnswer
+from magma_core.protocol.agent import JsonObject
 
 class CoachingTerminalEvent(Enum):
     FINISH_SUBOPTIMAL = "finish_suboptimal"
@@ -228,6 +229,7 @@ class CoachingRequest:
 
     # unique identifier for request to manage the dict correctly inside the manager
     request_id: int = field(default_factory=_next_request_id)
+    source_metadata: JsonObject = field(default_factory=dict)
 
     @property
     def coaching_type(self) -> str:

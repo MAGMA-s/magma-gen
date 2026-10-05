@@ -35,7 +35,7 @@ class RemoteCoaching:
         # Match the session's worker pool. Waiting work has no explicit limit;
         # max_workers limits only requests currently executing over HTTP.
         if capacity is None:
-            capacity = len(config.backends) if config.provider == "llm" else 1
+            capacity = len(config.backends)
         self.executor = ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="agent-coaching-http")
         self.closed = False
         self.session_deleted = False

@@ -70,10 +70,7 @@ class DiagnosisCoaching(BaseCoach):
             request,
             context.goal_description,
         )
-        if (
-            available_cases
-            and self.shared_state.example_registry.provider == "llm"
-        ):
+        if available_cases:
             payload = SimilarCaseSelectionPayload(
                 stage_goal=context.goal_description,
                 trajectory=[step.to_diagnose_format() for step in request.steps],

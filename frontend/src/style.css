@@ -81,3 +81,13 @@ pre { font: 11px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; white-sp
 .stage-highlight .circle { box-shadow: 0 0 0 7px #528de32b; }
 
 .section > h3 { margin: 0; font-size: 12px; font-weight: 600; }
+
+button:disabled { opacity: .5; cursor: default; }
+.coach-mode .toolbar, .coach-mode .run-picker { background: #fff3e7; border-color: #e6c39f; }
+.coach-mode .panel { background: #fffcf8; border-color: #e6c39f; }
+.coach-toggle[aria-pressed="true"] { background: #a65b20; border-color: #a65b20; color: white; }
+.coach-form fieldset { border: 1px solid #e6c39f; border-radius: 8px; padding: 16px; }
+.coach-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; margin: 12px 0; }
+.coach-form input, .coach-form select, .coach-form textarea { width: 100%; font: inherit; padding: 8px; border: 1px solid #dcc9b8; border-radius: 6px; background: white; }
+.coach-form textarea { min-height: 85px; resize: vertical; }
+.tool-draft { padding: 10px; margin: 12px 0; background: #fff3e7; border-radius: 6px; }

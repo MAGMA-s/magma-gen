@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
+import CoachPanel from './CoachPanel';
 import { Section, StructuredValue } from './Sections';
 import { stageLabel, type Stage, statusLabels, type GraphNode, type NodeDetail } from './types';
 
-export default function NodePanel({ node, runId, stage, onClose }: { node: GraphNode; stage?: Stage; runId: string; onClose: () => void }) {
+export default function NodePanel({ node, runId, stage, onClose, coachMode = false, sessionId }: { node: GraphNode; stage?: Stage; runId: string; onClose: () => void; coachMode?: boolean; sessionId: string }) {
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -27,6 +28,7 @@ export default function NodePanel({ node, runId, stage, onClose }: { node: Graph
         <h3>Output</h3>
         <div className="section-content"><StructuredValue value={detail.output} /></div>
       </section>
+      {coachMode ? <CoachPanel detail={detail} runId={runId} sessionId={sessionId} /> : <>
       <Section title="Autres éléments d’entrée" value={Object.fromEntries(Object.entries(detail.input).filter(([key]) => key !== 'instruction'))} />
       <Section title="Erreur" value={detail.error} />
       <Section title="Coaching" value={{...detail.coaching, attempts: detail.coaching_attempt_ids, source: detail.coaching_source}} />
@@ -46,6 +48,7 @@ export default function NodePanel({ node, runId, stage, onClose }: { node: Graph
             error: step.error,
           }} />}
       </Section>)}
+      </>}
     </> : <p className="muted">Chargement…</p>}
   </aside>;
 }

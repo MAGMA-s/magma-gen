@@ -99,17 +99,6 @@ def parse_args():
         help="If specified it deactivates the coaching system."
     )
     parser.add_argument(
-        "--coaching-provider",
-        choices=["llm", "human"],
-        default=None,
-        help="Select whether coaching requests are handled by an LLM or MAGMA Coaching GUI.",
-    )
-    parser.add_argument(
-        "--coaching-endpoint",
-        default=None,
-        help="Base URL of MAGMA Coaching GUI when --coaching-provider=human.",
-    )
-    parser.add_argument(
         "--register-successful-coaching",
         action="store_true",
         help="Persist up to five successful coaching cases per cache bucket.",
@@ -190,6 +179,8 @@ def parse_args():
     )
     if any(arg.split("=", 1)[0] in {"--viewer", "--viewer-port"} for arg in sys.argv[1:]):
         parser.error("--viewer/--viewer-port were removed. Start magma-gen viewer separately.")
+    if any(arg.split("=", 1)[0] in {"--coaching-provider", "--coaching-endpoint"} for arg in sys.argv[1:]):
+        parser.error("--coaching-provider/--coaching-endpoint were removed. Coaching uses configured LLM backends.")
     args, unknown = parser.parse_known_args()
 
     # Parse extra --key value pairs
@@ -253,10 +244,6 @@ def build_generate_override_from_cli(args) -> dict:
     coaching_override = {}
     if args.no_coaching or args.no_judge:
         coaching_override["enabled"] = False
-    if getattr(args, "coaching_provider", None) is not None:
-        coaching_override["provider"] = args.coaching_provider
-    if getattr(args, "coaching_endpoint", None) is not None:
-        coaching_override["endpoint"] = args.coaching_endpoint
     examples_override = {}
     if getattr(args, "register_successful_coaching", False):
         examples_override["register_successful"] = True
@@ -348,6 +335,7 @@ def main(args):
                 config=magma_config,
                 open_gui=args.gui,
                 observer=observer,
+                viewer_client=client,
                 run_metadata={key: value for key, value in metadata.items() if key != "path"},
                 output_folder=f_path,
                 judge=not args.no_judge,
@@ -361,6 +349,7 @@ def main(args):
                 config=magma_config,
                 open_gui=args.gui,
                 observer=observer,
+                viewer_client=client,
                 run_metadata={key: value for key, value in metadata.items() if key != "path"},
                 output_folder=f_path,
                 judge=not args.no_judge,
@@ -375,6 +364,7 @@ def main(args):
                 magma_config=magma_config,
                 open_gui=args.gui,
                 observer=observer,
+                viewer_client=client,
                 run_metadata={key: value for key, value in metadata.items() if key != "path"},
                 output_folder=f_path,
                 judge=not args.no_judge,
