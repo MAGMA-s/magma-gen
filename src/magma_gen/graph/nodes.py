@@ -196,8 +196,10 @@ class AgentNode(Node):
     
     # Setters
 
-    def set_step_summary(self, step_summary: StepStatusSummary):
+    def set_step_summary(self, step_summary: StepStatusSummary) -> None:
         self.step_summary = step_summary
+        if self.observer is not None:
+            self.observer.update(self)
 
     def mark_as_optimal(self):
         self.stage_end = StageEndStatus.OPTIMAL

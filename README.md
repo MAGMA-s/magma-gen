@@ -62,7 +62,9 @@ Start the viewer **before** launching the run. With `coaching.enabled: true` and
 an agent announcing correction reinjection support (`full-history-agent`, except
 Llama), switch **Viewer → Coach**. The active run is selected and the run picker is locked. Only one browser tab can hold Coach mode.
 
-Select a completed agent decision and choose **Créer une alternative**. Enter
+Select an agent decision containing tool calls once its execution has returned,
+even if the stage is still ongoing, and choose **Créer une alternative** at the
+top of the panel. Enter
 either a nonempty `say` or one or more tool calls (robot, tool name, JSON object
 arguments), plus the diagnostic reason and expected decision. The runner derives
 the decision index and reconstructs the trajectory from its own graph. Invalid

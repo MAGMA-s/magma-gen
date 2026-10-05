@@ -21,6 +21,13 @@ export interface CommandResult {
   coaching_request_id?: number;
 }
 
+export interface InterventionSubmission {
+  command: Command;
+  status: 'sending' | 'accepted' | 'failed';
+  message?: string;
+  retryCommandId?: string;
+}
+
 export class CommandRejected extends Error {}
 
 export async function sendCommand(runId: string, command: Command, signal?: AbortSignal): Promise<CommandResult> {

@@ -34,7 +34,11 @@ class ExportIndex:
         self.graph = SavedGraph(run.path)
         self.stages = self.graph.metadata.get('task_description', {}).get('stages_description', [])
         self.nodes = {
-            node_id: {**{key: getattr(record, key) for key in ('id', 'parent_id', 'stage_id', 'status', 'origin')}, 'revision': 1}
+            node_id: {
+                **{key: getattr(record, key) for key in ('id', 'parent_id', 'stage_id', 'status', 'origin')},
+                'revision': 1,
+                'coaching_command_id': record.coaching_source.get('command_id'),
+            }
             for node_id, record in self.graph.candidates.items()
         }
 

@@ -1,9 +1,20 @@
 import { useEffect, useState } from 'react';
 import CoachPanel from './CoachPanel';
+import type { Command, InterventionSubmission } from './control';
 import { Section, StructuredValue } from './Sections';
 import { stageLabel, type Stage, statusLabels, type GraphNode, type NodeDetail } from './types';
 
-export default function NodePanel({ node, runId, stage, onClose, coachMode = false, sessionId }: { node: GraphNode; stage?: Stage; runId: string; onClose: () => void; coachMode?: boolean; sessionId: string }) {
+export default function NodePanel({ node, runId, stage, onClose, coachMode = false, sessionId, submission, alternativeId, onSubmit }: {
+  node: GraphNode;
+  stage?: Stage;
+  runId: string;
+  onClose: () => void;
+  coachMode?: boolean;
+  sessionId: string;
+  submission?: InterventionSubmission;
+  alternativeId?: number;
+  onSubmit: (command: Command) => void;
+}) {
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -19,7 +30,7 @@ export default function NodePanel({ node, runId, stage, onClose, coachMode = fal
     <div className={`badge ${node.status}`}>{statusLabels[node.status] ?? node.status}</div>
     <p className="muted">{node.stage_id == null ? "Stage non enregistré dans cet export" : `Stage ${node.stage_id + 1}${stage ? ` · ${stageLabel(stage)}` : ""}`}</p>
     {error && <p role="alert">{error}</p>}
-    {detail?.id === node.id ? <>
+    {detail?.id === node.id ? coachMode ? <CoachPanel detail={detail} sessionId={sessionId} submission={submission} alternativeId={alternativeId} onSubmit={onSubmit} /> : <>
       <section className="section">
         <h3>Instruction</h3>
         <div className="section-content"><StructuredValue value={detail.input.instruction} /></div>
@@ -28,7 +39,6 @@ export default function NodePanel({ node, runId, stage, onClose, coachMode = fal
         <h3>Output</h3>
         <div className="section-content"><StructuredValue value={detail.output} /></div>
       </section>
-      {coachMode ? <CoachPanel detail={detail} runId={runId} sessionId={sessionId} /> : <>
       <Section title="Autres éléments d’entrée" value={Object.fromEntries(Object.entries(detail.input).filter(([key]) => key !== 'instruction'))} />
       <Section title="Erreur" value={detail.error} />
       <Section title="Coaching" value={{...detail.coaching, attempts: detail.coaching_attempt_ids, source: detail.coaching_source}} />
@@ -48,7 +58,6 @@ export default function NodePanel({ node, runId, stage, onClose, coachMode = fal
             error: step.error,
           }} />}
       </Section>)}
-      </>}
     </> : <p className="muted">Chargement…</p>}
   </aside>;
 }

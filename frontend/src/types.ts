@@ -7,6 +7,7 @@ export interface GraphNode {
 
   status: string;
   revision: number;
+  coaching_command_id?: string | null;
 }
 export interface NodeDetail extends GraphNode {
   input: Data;

@@ -100,13 +100,6 @@ class GenerationRunner(ABC):
                 f"Agent information from {config.magma_agent_address!r} must be a JSON object."
             )
 
-        if agent_infos.get("human") and (
-            config.coaching.enabled or config.generate["nb_branch"] > 1
-        ):
-            raise ValueError(
-                "A human agent requires coaching=False and nb_branch=1."
-            )
-
         self.config = config
         if not hasattr(self, "scenario_id"):
             self.scenario_id = "unknown"
@@ -140,7 +133,13 @@ class GenerationRunner(ABC):
         remote: RemoteCoaching | None = None
         if config.coaching.enabled and info.specialized_coaching:
             if info.coaching_session_version != COACHING_SESSION_VERSION:
-                raise ValueError("Agent coaching requires session protocol 2; upgrade magma_core and the agent together")
+                raise ValueError(
+                    f"Agent {info.agent_id!r} at {config.magma_agent_address!r} "
+                    f"advertises coaching_session_version={info.coaching_session_version!r}; "
+                    f"expected {COACHING_SESSION_VERSION!r}. "
+                    "Check the core and agent installed in the server environment, "
+                    "then restart that server. Generation HTTP protocol remains 2.0."
+                )
             session_config = CoachingSessionConfig.model_validate({
                 "backends": {name: asdict(backend) for name, backend in config.backends.items()},
                 "capture_logs": True,

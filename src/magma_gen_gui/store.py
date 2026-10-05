@@ -48,7 +48,10 @@ class GraphStore:
     def graph(self, since: int = 0) -> dict[str, Any]:
         with self._lock:
             nodes = [
-                {key: node.get(key) for key in ("id", "parent_id", "status", "revision", "stage_id", "origin")}
+                {
+                    **{key: node.get(key) for key in ("id", "parent_id", "status", "revision", "stage_id", "origin")},
+                    "coaching_command_id": (node.get("coaching_source") or {}).get("command_id"),
+                }
                 for node in self._nodes.values()
                 if node["revision"] > since
             ]

@@ -6,7 +6,7 @@ import '@xyflow/react/dist/style.css';
 import './style.css';
 import StagePanel from './StagePanel';
 import NodePanel from './NodePanel';
-import { sendCommand } from './control';
+import { CommandRejected, sendCommand, type Command, type InterventionSubmission } from './control';
 import { stageLabel, type Stage, statusLabels, type GraphNode, type GraphUpdate, type ControlStatus } from './types';
 
 type Circle = Node<{ label: string; status: string; coached: boolean }, 'circle'>;
@@ -26,6 +26,28 @@ function App() {
   const [coachConfirmed, setCoachConfirmed] = useState(false);
   const [modePending, setModePending] = useState(false);
   const [controlError, setControlError] = useState('');
+  // Keep accepted and in-flight corrections when the node panel is closed.
+  const submissionsRef = useRef(new Map<string, InterventionSubmission>());
+  const [submissions, setSubmissions] = useState(new Map<string, InterventionSubmission>());
+
+  async function submitIntervention(command: Command) {
+    const targetRun = runId;
+    const key = `${targetRun}:${command.node_id}`;
+    const previous = submissionsRef.current.get(key);
+    if (previous?.status === 'sending' || previous?.status === 'accepted') return;
+    submissionsRef.current.set(key, { command, status: 'sending' });
+    setSubmissions(new Map(submissionsRef.current));
+    try {
+      await sendCommand(targetRun, command);
+      submissionsRef.current.set(key, { command, status: 'accepted' });
+    } catch (error) {
+      submissionsRef.current.set(key, {
+        command, status: 'failed', message: error instanceof Error ? error.message : String(error),
+        retryCommandId: error instanceof CommandRejected ? undefined : command.command_id,
+      });
+    }
+    setSubmissions(new Map(submissionsRef.current));
+  }
   const coachLocked = modePending || coachConfirmed;
   const liveRun = runs.find(run => run.status === 'running');
   const coachUnavailable = !liveRun ? 'Aucune génération active'
@@ -185,6 +207,9 @@ function App() {
     return () => { stopped = true; controller.abort(); clearTimeout(timeout); };
   }, [runId, runGeneration, refreshRevision]);
   const activeNode = selected === null ? undefined : graph.get(selected);
+  const activeSubmission = activeNode ? submissions.get(`${runId}:${activeNode.id}`) : undefined;
+  const alternativeId = activeSubmission ? Array.from(graph.values())
+    .find(node => node.coaching_command_id === activeSubmission.command.command_id)?.id : undefined;
   return <div className={`app ${coachConfirmed ? 'coach-mode' : ''}`}>
     <header className="toolbar"><div className="brand">MAGMA <span>GEN / {coachConfirmed ? 'COACH' : 'VIEWER'}</span></div>
       <div className="run-status"><i className={status === 'running' ? 'live' : ''} />{status === 'running' ? 'Génération en cours' : status === 'interrupted' ? 'Génération interrompue' : status === 'unsupported' ? 'Format non pris en charge' : status === 'incomplete' ? 'Sauvegarde incomplète' : 'Génération terminée'}<span>{graph.size} nœuds</span></div>
@@ -221,7 +246,7 @@ function App() {
       </ReactFlow>
       {graph.size === 0 && <div className="empty"><div className="empty-circle">…</div><h2>En attente de la première décision</h2><p>L’arbre apparaîtra à mesure que les réponses arrivent.</p></div>}
       <div className="legend"><span><i className="ongoing" />En cours</span><span><i className="finished" />Fini</span><span><i className="optimal" />Fin de stage</span><span><i className="suboptimal" />Sous-optimal</span><span><i className="error" />Échec</span><span><i className="unassessed" />Non évalué</span></div>
-    </div>{selectedStage !== null && stages[selectedStage] && <StagePanel stage={stages[selectedStage]} index={selectedStage} onClose={() => setSelectedStage(null)} />}{activeNode && <NodePanel stage={activeNode.stage_id == null ? undefined : stages[activeNode.stage_id]} key={`${runId}:${activeNode.id}`} runId={runId} node={activeNode} coachMode={coachConfirmed && runId === coachRunId} sessionId={sessionId} onClose={() => setSelected(null)} />}</main>
+    </div>{selectedStage !== null && stages[selectedStage] && <StagePanel stage={stages[selectedStage]} index={selectedStage} onClose={() => setSelectedStage(null)} />}{activeNode && <NodePanel stage={activeNode.stage_id == null ? undefined : stages[activeNode.stage_id]} key={`${runId}:${activeNode.id}`} runId={runId} node={activeNode} coachMode={coachConfirmed && runId === coachRunId} sessionId={sessionId} submission={activeSubmission} alternativeId={alternativeId} onSubmit={command => void submitIntervention(command)} onClose={() => setSelected(null)} />}</main>
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

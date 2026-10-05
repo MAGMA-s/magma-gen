@@ -13,7 +13,7 @@ from time import monotonic, sleep
 import pytest
 from fastapi.testclient import TestClient
 
-from magma_core.configs import CoachingExamplesConfig
+from magma_core.configs import BackendConfig, CoachingConfig, CoachingExamplesConfig, MAGMAConfig
 from magma_core.protocol.agent_coaching import CoachingSessionConfig
 from magma_gen.coaching.remote import RemoteCoaching
 from magma_core.protocol.agent import AgentDecision, AgentRequest, ToolCall
@@ -35,6 +35,52 @@ from magma_gen.storage.records import candidate_record
 from magma_gen.storage.reader import SavedGraph
 from magma_gen_gui.control import RunControl
 from magma_gen_gui.server import create_app
+
+
+@pytest.mark.parametrize('version', ['2', '1', None])
+def test_runner_checks_coaching_session_version_with_server_details(tmp_path, monkeypatch, version):
+    config = MAGMAConfig(
+        backends={'test': BackendConfig('ollama', 'http://llm.example', 'model', {})},
+        coaching=CoachingConfig(enabled=True),
+        generate={'nb_branch': 2, 'nb_env': 2, 'nb_max_update': 2},
+        benchmark={}, magma_agent_address='http://agent.example:9000',
+        magma_planner_address='http://planner.example',
+    )
+    info = {'protocol_version': '2.0', 'agent_id': 'full-history-agent', 'agent_version': 'test',
+            'capabilities': {'inference': True, 'coaching': True},
+            'specialized_coaching': ['failure'], 'coaching_resume': True}
+    # Missing metadata must be rejected too.
+    if version is not None:
+        info['coaching_session_version'] = version
+    response = Mock()
+    response.json.return_value = info
+    monkeypatch.setattr('magma_gen.runners.base_gen_runner.requests.get', Mock(return_value=response))
+
+    class SessionConfigured(Exception):
+        """Stop after negotiation, before constructing simulation managers."""
+
+    class NegotiationRunner(GenerationRunner):
+        def run(self):
+            raise AssertionError('This test only negotiates the coaching session')
+
+    remote = Mock(side_effect=SessionConfigured)
+    monkeypatch.setattr('magma_gen.runners.base_gen_runner.RemoteCoaching', remote)
+    if version == '2':
+        with pytest.raises(SessionConfigured):
+            NegotiationRunner(config, str(tmp_path), run_metadata={'run_id': 'test-run'})
+        assert remote.call_args.args[:3] == (config.magma_agent_address, ['failure'], 'test-run')
+        session = remote.call_args.args[3]
+        assert session.capture_logs is True
+        assert session.backends['test'].endpoint == 'http://llm.example'
+    else:
+        with pytest.raises(ValueError) as error:
+            NegotiationRunner(config, str(tmp_path))
+        message = str(error.value)
+        assert config.magma_agent_address in message
+        assert 'full-history-agent' in message
+        assert f'coaching_session_version={version!r}' in message
+        assert "expected '2'" in message
+        remote.assert_not_called()
 
 
 def test_remote_coaching_configures_and_closes_its_session(monkeypatch):
@@ -184,6 +230,20 @@ def test_manual_intervention_reuses_input_and_agent_materialization(manual_run, 
     saved = SavedGraph(exported)
     assert saved.candidates[alternative.id].coaching_source == alternative.coaching_source
     assert saved.candidate_inputs[alternative.id].memory == node.parent.situation.memory
+
+    # The viewer matches the submitted command to its alternative in both projections.
+    from magma_gen.observation.observer import GraphObserver
+    from magma_gen_gui.store import GraphStore
+    from magma_gen_gui.catalog import ExportIndex, Run
+
+    store = GraphStore()
+    observer = GraphObserver(store.apply)
+    observer.publish(alternative)
+    observer.tick(force=True)
+    assert store.graph()['nodes'][0]['coaching_command_id'] == 'manual-command'
+    index = ExportIndex(Run('manual-run', exported, {}, 'finished'))
+    assert index.nodes[alternative.id]['coaching_command_id'] == 'manual-command'
+    assert index.nodes[node.id]['coaching_command_id'] is None
 
 
 @pytest.mark.parametrize('boundary', [False, True])
@@ -459,3 +519,49 @@ def test_cli_rejects_retired_human_provider_flags(monkeypatch, flag):
     monkeypatch.setattr(sys, 'argv', ['magma-gen', flag, 'old'])
     with pytest.raises(SystemExit):
         parse_args()
+
+
+def test_viewer_receives_execution_summary_when_tool_node_finishes(manual_run):
+    from magma_core.domain import Call
+    from magma_gen.observation.observer import GraphObserver
+    from magma_gen_gui.store import GraphStore
+
+    run = manual_run
+    node = run.nodes[-1]
+    node.answer = ValidAgentAnswer(node.parent.get_id(), node.get_step_level(), '',
+                                  [Call('pick', {'object': 'cup'}, 'left')])
+    node.execution_finished = False
+    node.step_summary = None
+    store = GraphStore()
+    observer = GraphObserver(store.apply)
+    observer.publish(node)
+    observer.tick(force=True)
+    running = store.node(node.id)
+    assert running['status'] == 'ongoing'
+    assert not running['execution_finished']
+
+    run.graph.add_new_running_nodes([node])
+    run.graph.node_ended(node.id)
+    node.set_executed_answer(node.answer)
+    observer.tick(force=True)
+    finished = store.node(node.id)
+    assert finished['status'] == 'finished'
+    assert finished['execution_finished']
+    assert finished['execution'] == {}
+
+    # Node termination adds the summary after removing the node from running.
+    # Even an ongoing stage must publish this update; no stage success is needed.
+    node.set_step_summary(StepStatusSummary([], StageSuccess.ONGOING, StageState.OPTIMAL, 1, 0))
+    observer.tick(force=True)
+    ready = store.node(node.id)
+    assert ready['revision'] > finished['revision']
+    assert ready['execution']['tool_calls'] == 1
+    assert ready['execution_finished']
+    assert ready['kind'] == 'agent'
+    assert ready['response_status'] == 'completed'
+    assert ready['output']['tool_calls'][0]['name'] == 'pick'
+    assert not ready['coaching']['type_coaching']
+    request_id = run.manager.submit_manual_intervention(node, AgentDecision(say='corrected'),
+        'Wrong tool', 'Use the corrected decision', 'completed-tool', run.counters)
+    answer, = run.manager.shared_state.get_waiting_answer()
+    assert answer.coaching_request_id == request_id

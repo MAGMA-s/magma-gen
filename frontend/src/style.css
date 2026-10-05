@@ -91,3 +91,14 @@ button:disabled { opacity: .5; cursor: default; }
 .coach-form input, .coach-form select, .coach-form textarea { width: 100%; font: inherit; padding: 8px; border: 1px solid #dcc9b8; border-radius: 6px; background: white; }
 .coach-form textarea { min-height: 85px; resize: vertical; }
 .tool-draft { padding: 10px; margin: 12px 0; background: #fff3e7; border-radius: 6px; }
+
+.tool-draft-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.tool-draft-selectors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.tool-description, .argument-description { color: #7c6c4d; font-size: 11px; line-height: 1.5; }
+.coach-form label small { color: #8c7967; font-weight: normal; }
+.coach-form textarea.argument-structured { min-height: 50px; font-family: ui-monospace, monospace; }
+.coach-feedback { display: flex; align-items: center; gap: 10px; padding: 12px; margin: 0 0 16px; border: 1px solid #e6c39f; border-radius: 8px; font-size: 12px; line-height: 1.5; background: #fff3e7; }
+.coach-spinner { flex: 0 0 16px; height: 16px; border: 2px solid #e6c39f; border-top-color: #a65b20; border-radius: 50%; animation: coach-spin .8s linear infinite; }
+@keyframes coach-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .coach-spinner { animation: none; } }
+@media (max-width: 750px) { .tool-draft-selectors { grid-template-columns: minmax(0, 1fr); gap: 0; } }
