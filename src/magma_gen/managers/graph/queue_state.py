@@ -23,7 +23,8 @@ class GraphQueueStateMixin(GraphManagerMixin):
         Clear graph-local state before a new generation run.
 
         The worker thread itself is not restarted here; this mirrors the old
-        manager behavior and only resets queues, counters, and cached ids.
+        manager behavior and only resets queues and cached ids. The runner
+        resets the counter manager separately.
         """
         self.root_nodes = []
         self.retry_stage_nodes = {}
@@ -31,11 +32,14 @@ class GraphQueueStateMixin(GraphManagerMixin):
         with self.running_lock:
             self.running.clear()
             self.nodes_by_id.clear()
+            self.NODE_ID = 1
+        with self.update_lock:
+            self.updating_env = []
+            self.update = False
         with self.paraphrasing_lock:
             self.pending_for_paraphrasing.clear()
             self.pending_instruction_releases = 0
         self.no_more_node_availaible = 0
-        self.NODE_ID = 1
 
     def get_new_node_id(self) -> int:
         """Return a fresh graph node id for a newly generated AgentNode."""
@@ -161,12 +165,12 @@ class GraphQueueStateMixin(GraphManagerMixin):
         """
         Register valid AgentNodes that have been sent to the executor.
         """
-        added = {}
-        for node in running_nodes:
-            added[node.get_id()] = node
-            self.counter_manager.add_running_per_stage(node.get_stage_id())
-
         with self.running_lock:
+            added = {node.get_id(): node for node in running_nodes}
+            if len(added) != len(running_nodes) or self.nodes_by_id.keys() & added.keys():
+                raise ValueError("Agent node identifiers must be unique within a graph")
+            for node in running_nodes:
+                self.counter_manager.add_running_per_stage(node.get_stage_id())
             self.running.update(added)
             self.nodes_by_id.update(added)
 

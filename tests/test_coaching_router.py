@@ -1,14 +1,11 @@
 """Manual coaching, graph reinjection, cache and in-process HTTP integration."""
 import json
-from concurrent.futures import Future
-from importlib import import_module
 import logging
-from pathlib import Path
 from queue import Queue
+from threading import Condition, Event
 import sys
-from importlib.util import module_from_spec, spec_from_file_location
 from dataclasses import replace
-from types import SimpleNamespace, ModuleType
+from types import SimpleNamespace
 from unittest.mock import Mock
 from time import monotonic, sleep
 
@@ -16,16 +13,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from magma_core.configs import BackendConfig, CoachingConfig, CoachingExamplesConfig, MAGMAConfig
-from magma_core.protocol.agent_coaching import CoachingLog, CoachingSessionConfig
-from magma_core.protocol.payload.base_payload import BasePayload
+from magma_core.protocol.agent_coaching import CoachingLog, CoachingSessionConfig, SpecializedCoachingRequest
 from magma_gen.coaching.remote import RemoteCoaching
 from magma_gen import __version__
-from magma_core.protocol.agent import AgentDecision, AgentRequest, ToolCall
+from magma_core.protocol.agent import AgentDecision, AgentOutput, AgentRequest, ToolCall
 from magma_core.simulation.agents import BadAgentAnswer, ValidAgentAnswer
 from magma_core.simulation.data_structures import Situation, StageState, StageSuccess, UserInstruction
 from magma_core.simulation.skills import SkillStateRef
 from magma_gen.agents.base.agent_coaching import BaseAgentCoachingManager
-from magma_gen.coaching.coach_structure import CoachingTerminalEvent
+from magma_gen.agents.base.generic_agent import BaseAgentManager
+from magma_gen.coaching.coach_base import CoachingBuildContext
+from magma_gen.coaching.coach_structure import CoachingTerminalEvent, DiagnosisResult
 from magma_gen.coaching.examples import CoachingExampleRegistry
 from magma_gen.graph import AgentNode, CompleteSituationNode, StepStatusSummary
 from magma_gen.managers import GraphManager
@@ -95,6 +93,52 @@ def test_runner_checks_unified_http_protocol_with_server_details(tmp_path, monke
         remote.assert_not_called()
 
 
+@pytest.mark.parametrize('failed_component', ['LMWorkerPool', 'GraphManager', 'CoachingManager', 'ToolsGenExecutor', 'BaseAgentManager'])
+def test_runner_initialization_failure_closes_already_created_resources(tmp_path, monkeypatch, failed_component):
+    config = MAGMAConfig(backends={'test': BackendConfig('ollama', 'http://llm.example', 'model', {})},
+        generate={'nb_branch': 1, 'nb_env': 1, 'nb_max_update': 2,
+                  'max_start_per_stage': 1, 'randomized': False}, benchmark={},
+        coaching=CoachingConfig(enabled=True), magma_agent_address='http://agent.example',
+        magma_planner_address='http://planner.example')
+    response = Mock()
+    response.json.return_value = {'protocol_version': '2.0', 'agent_id': 'full-history-agent',
+        'agent_version': 'test', 'capabilities': {'inference': True, 'coaching': True},
+        'coaching_resume': True, 'specialized_coaching': ['failure']}
+    monkeypatch.setattr('magma_gen.runners.base_gen_runner.requests.get', Mock(return_value=response))
+    monkeypatch.setattr('magma_gen.runners.base_gen_runner.setup_logging', Mock())
+    remote, worker, graph, coaching, executor, agent = [Mock() for _ in range(6)]
+    graph.thread.is_alive.return_value = False
+    coaching.thread.is_alive.return_value = False
+    coaching.shared_state.dispatch_condition = Condition()
+    components = {'RemoteCoaching': remote, 'LMWorkerPool': worker, 'GraphManager': graph,
+        'CoachingManager': coaching, 'ToolsGenExecutor': executor, 'BaseAgentManager': agent}
+    failure = RuntimeError(f'Failed {failed_component}')
+    factories = {}
+    for name, component in components.items():
+        factories[name] = Mock(side_effect=failure) if name == failed_component else Mock(return_value=component)
+        monkeypatch.setattr(f'magma_gen.runners.base_gen_runner.{name}', factories[name])
+
+    class InitializationRunner(GenerationRunner):
+        def run(self):
+            raise AssertionError('Initialization only')
+
+    viewer = Mock()
+    with pytest.raises(RuntimeError) as error:
+        InitializationRunner(config, str(tmp_path), viewer_client=viewer, run_metadata={'run_id': 'test'})
+    assert error.value is failure
+    remote.close.assert_called_once()
+    viewer.stop_accepting.assert_called_once()
+    if failed_component != 'LMWorkerPool':
+        worker.close.assert_called_once()
+    else:
+        worker.close.assert_not_called()
+    if failed_component in {'CoachingManager', 'ToolsGenExecutor', 'BaseAgentManager'}:
+        assert graph.thread_running is False
+    if failed_component in {'ToolsGenExecutor', 'BaseAgentManager'}:
+        assert coaching.thread_running is False
+        coaching.example_registry.clear_pending.assert_called_once()
+
+
 def test_remote_coaching_configures_and_closes_its_session(monkeypatch):
     response = SimpleNamespace(raise_for_status=lambda: None)
     put = Mock(return_value=response)
@@ -133,120 +177,80 @@ def test_viewer_connection_checks_service_identity_without_protocol(monkeypatch,
         post.assert_not_called()
 
 
-@pytest.mark.parametrize('module, settings, available', [
-    ('full_history_agent', {'model': {'path': 'unused', 'format': 'magma'}}, True),
-    ('full_history_agent', {'model': {'path': 'unused', 'format': 'llama'}}, False),
-    ('history_summarized_agent', {'commander': {'path': 'unused'}, 'summarizer': {'path': 'unused'}}, False),
-    ('tsr_agent', {'tsm': {'path': 'unused'}, 'dispatcher': {'path': 'unused'}}, False),
-])
-def test_agents_advertise_unified_http_contract_without_models(module, settings, available, monkeypatch):
-    pool = Mock(side_effect=AssertionError('Unavailable coaching must not create workers'))
-    monkeypatch.setattr('magma_core.workers.coaching_sessions.LMWorkerPool', pool)
-    config = import_module(f'{module}.config').Settings.model_validate(settings)
-    app = import_module(f'{module}.server').create_app(config)
-    # TestClient without a lifespan context does not initialize inference models.
-    client = TestClient(app)
-    try:
-        info = client.get('/v1/info').json()
-        assert info['protocol_version'] == '2.0'
-        assert 'coaching_session_version' not in info
-        assert info['coaching_resume'] is available
-        assert bool(info['specialized_coaching']) is available
-        assert info['capabilities']['coaching'] is available
-        if not available:
-            assert info['coaching_unavailable_reason']
-            session = {'backends': {'test': {'type': 'ollama', 'endpoint': 'http://unused', 'default_model': 'test'}}}
-            configured = client.put('/v1/coaching/sessions/run', json=session)
-            if module == 'full_history_agent':
-                assert configured.status_code == 503
-                assert client.post('/v1/coaching', json={}).status_code == 503
-            else:
-                assert configured.status_code == 204
-                request = {
-                    'run_id': 'run', 'request_id': 'disabled', 'kind': 'failure',
-                    'stage': {'id': 0, 'goal': 'Finish'}, 'target_step_id': 1,
-                    'trajectory': [{'id': 1, 'input': {'id': 1, 'instruction': {'type': 'user', 'content': 'Task'}}}],
-                    'reinjection_points': [{'id': 'input', 'input_step_id': 1}],
-                }
-                refused = client.post('/v1/coaching', json=request)
-                assert refused.status_code == 503
-                assert refused.json()['detail'] == info['coaching_unavailable_reason']
-                assert client.delete('/v1/coaching/sessions/run').status_code == 204
-        pool.assert_not_called()
-    finally:
-        client.close()
-
-
 @pytest.mark.parametrize('kind', ['failure', 'suboptimal', 'format'])
-def test_full_history_http_corrections_preserve_context_and_logs(monkeypatch, kind):
-    from full_history_agent.config import Settings
-    from full_history_agent.server import create_app as create_agent_app
+@pytest.mark.parametrize('outcome', ['corrected', 'abandoned', 'error', 'wrong_request', 'wrong_anchor', 'connection_error'])
+def test_remote_correction_preserves_context_and_rejects_invalid_replies(manual_run, monkeypatch, kind, outcome):
+    run = manual_run
+    request, = run.manager.router.build_requests(run.nodes[-1], CoachingTerminalEvent.FAILURE, None, ['Cup not picked'])
+    context = CoachingBuildContext('Pick the cup', [], [], coaching_hint='Use the left robot')
+    diagnosis = DiagnosisResult(2, 'Wrong decision', 'Pick the cup') if kind == 'failure' else None
+    selected = run.nodes[1] if diagnosis else run.nodes[-1]
+    transmitted: list[SpecializedCoachingRequest] = []
+    correction = AgentDecision(tool_calls=[ToolCall(name='pick', target_robot_name='left', arguments={'object': 'cup'})])
 
-    submitted: list[BasePayload] = []
-
-    class DeterministicLMWorker:
-        def __init__(self, backend_config: BackendConfig, backend_name: str | None = None) -> None:
-            assert backend_config.endpoint == 'http://unused'
-
-        def run_payload(self, payload: BasePayload, future: Future) -> None:
-            submitted.append(payload)
-            assert payload.log_sink is not None
-            raw = (json.dumps([{'robot': 'left', 'name': 'pick', 'arguments': {'object': 'cup'}}])
-                   if kind == 'failure' else json.dumps({'say': 'Corrected', 'action': {}}))
-            payload.log_sink(CoachingLog(coaching_type=kind, content='Deterministic correction'))
-            future.set_result((payload.id, raw))
-
-    monkeypatch.setattr('magma_core.workers.pool.LMWorker', DeterministicLMWorker)
-    client = TestClient(create_agent_app(Settings(model={'path': 'unused', 'format': 'magma'})))
-    session = {'backends': {'test': {'type': 'ollama', 'endpoint': 'http://unused', 'default_model': 'test'}}, 'capture_logs': True}
-    request = {
-        'run_id': 'run', 'request_id': f'correct-{kind}', 'kind': kind,
-        'stage': {'id': 0, 'goal': 'Pick up the cup', 'hint': 'Use the left robot'},
-        'active_errors': [{'code': 'unpicked', 'description': 'Cup is still on the table'}],
-        'diagnosis': {'explanation': 'Wrong decision', 'expected_decision': 'Pick the cup'},
-        'target_step_id': 3,
-        'trajectory': [{'id': 3, 'input': {
-            'id': 3, 'instruction': {'type': 'user', 'content': 'Pick the cup'},
-            'attributes': {'cup': 'table'}, 'tools': [{'name': 'pick', 'robot': 'left'}],
-            'memory': {'memory_list': ['Keep the cup intact']},
-        }, 'output': {'say': 'Original'}, 'error': {'code': 'format', 'message': 'Invalid format'},
-            'internal_steps': [{'output_raw': 'Malformed original'}],
-            'execution': {'diagnosable': True, 'input_type': 'INSTRUCTION',
-                          'input_content': 'Pick the cup', 'answer': 'Original', 'execution_results': []}}],
-        'reinjection_points': [{'id': 'original-input', 'input_step_id': 3}],
-        'additional_info': {'other_coach_context': 'preserved'},
-    }
-    try:
-        assert client.put('/v1/coaching/sessions/run', json=session).status_code == 204
-        response = client.post('/v1/coaching', json=request)
-        assert response.status_code == 200
-        answer = response.json()
-        assert answer['status'] == 'corrected'
-        assert answer['request_id'] == request['request_id']
-        proposal, = answer['proposals']
-        assert proposal['reinjection_point_id'] == 'original-input'
-        assert proposal['extra_keys']['kind'] == 'replace_decision'
-        decision = proposal['extra_keys']['decision']
-        if kind == 'failure':
-            assert decision['tool_calls'] == [{'name': 'pick', 'target_robot_name': 'left', 'arguments': {'object': 'cup'}}]
+    def respond(url: str, *, json: dict, timeout: float):
+        assert url == 'http://agent.example/v1/coaching'
+        assert timeout == 360
+        wire = SpecializedCoachingRequest.model_validate(json)
+        transmitted.append(wire)
+        if outcome == 'connection_error':
+            from requests import ConnectionError
+            raise ConnectionError('Agent disconnected')
+        status = outcome if outcome in {'abandoned', 'error'} else 'corrected'
+        data = {'request_id': 'other-request' if outcome == 'wrong_request' else wire.request_id,
+                'status': status, 'logs': [{'coaching_type': kind, 'content': 'Deterministic coaching'}]}
+        if status == 'corrected':
+            data['proposals'] = [{'reinjection_point_id': 'unknown' if outcome == 'wrong_anchor' else 'replacement',
+                                 'extra_keys': {'kind': 'replace_decision', 'decision': correction.model_dump(mode='json')}}]
         else:
-            assert decision['say'] == 'Corrected'
-        assert answer['logs'] == [{'coaching_type': kind, 'content': 'Deterministic correction'}]
-        payload, = submitted
-        assert payload.task_attributes == {'cup': 'table'}
-        assert payload.trajectory_steps == [request['trajectory'][0]['execution']]
-        assert 'Cup is still on the table' in payload.stage_goal
-        if kind != 'format':
-            assert payload.tools_api == request['trajectory'][0]['input']['tools']
-            assert payload.constraint_list == ['Keep the cup intact']
-            assert payload.bad_answer == {'say': 'Original', 'action': {}}
-        if kind == 'failure':
-            assert payload.coach_diagnose == {'reason': 'Wrong decision', 'expected_decision': 'Pick the cup'}
-        assert client.delete('/v1/coaching/sessions/run').status_code == 204
-        assert client.post('/v1/coaching', json=request).status_code == 404
+            data['reason'] = 'No valid correction'
+        response = Mock()
+        response.json.return_value = data
+        return response
+
+    monkeypatch.setattr('magma_gen.coaching.remote.requests.put', Mock())
+    monkeypatch.setattr('magma_gen.coaching.remote.requests.delete', Mock())
+    monkeypatch.setattr('magma_gen.coaching.remote.requests.post', respond)
+    finished = Event()
+    coach = Mock()
+    coach.shared_state.has_request.return_value = True
+    coach._complete_request.side_effect = lambda *args, **kwargs: finished.set()
+    coach._abort_request.side_effect = lambda *args, **kwargs: finished.set()
+    logs = Mock()
+    config = CoachingSessionConfig(backends={'test': {'type': 'ollama', 'endpoint': 'http://llm.example', 'default_model': 'model'}})
+    remote = RemoteCoaching('http://agent.example', [kind], 'run', config, logs)
+    try:
+        assert remote.submit(kind, request, context, coach, diagnosis)
+        assert finished.wait(2), 'Coaching callback did not complete'
     finally:
-        client.delete('/v1/coaching/sessions/run')
-        client.close()
+        remote.close()
+    wire, = transmitted
+    assert wire.kind == kind
+    assert wire.stage.goal == context.goal_description
+    assert wire.stage.hint == context.coaching_hint
+    assert wire.active_errors[0].description == 'Cup not picked'
+    assert [step.id for step in wire.trajectory] == [node.id for node in run.nodes]
+    assert wire.target_step_id == selected.id
+    for step, node in zip(wire.trajectory, run.nodes):
+        assert step.input.memory == node.parent.situation.memory
+        assert step.input.attributes == node.parent.situation.attributes
+        assert step.input.instruction.content == node.parent.situation.instruction.get_content()
+        assert step.output.say == node.answer.say
+        assert step.execution
+    if diagnosis:
+        assert wire.diagnosis.explanation == diagnosis.explanation
+        assert wire.diagnosis.expected_decision == diagnosis.recommended_repair
+    if outcome == 'corrected':
+        coach._abort_request.assert_not_called()
+        coach._complete_request.assert_called_once()
+        injection = coach._complete_request.call_args.kwargs['main']
+        assert injection.input_situation is selected.parent
+        assert injection.extra_keys['decision'] == correction.model_dump(mode='json')
+        logs.assert_called_once_with(CoachingLog(coaching_type=kind, content='Deterministic coaching'))
+    else:
+        coach._complete_request.assert_not_called()
+        coach._abort_request.assert_called_once_with(request, fixed_node=selected)
+        assert logs.called
 
 
 @pytest.mark.parametrize('metadata, accepted', [
@@ -379,37 +383,35 @@ def test_manual_intervention_reuses_input_and_agent_materialization(manual_run, 
     assert run.counters.get_stage_progress(0).coaching == 0
     assert run.counters.get_stage_progress(0).pending == 1
 
-    # Use the actual agent correction path without loading model weights.
-    agent_source = Path(__file__).resolve().parents[2] / 'agents/full-history-agent/src'
-    monkeypatch.syspath_prepend(str(agent_source))
-    # These model clients are not used by the correction path and need optional
-    # model dependencies. Keep those imports isolated from this integration test.
-    for model, name in [('harmony', 'HarmonyCommander'), ('magma', 'MagmaCommander'),
-                        ('llama', 'LlamaCommander'), ('qwen', 'QwenCommander')]:
-        module = ModuleType(f'full_history_agent.runtime.clients.{model}')
-        module.__path__ = [str(agent_source / 'full_history_agent/runtime/clients' / model)]
-        setattr(module, name, type(name, (), {}))
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-    loading = ModuleType('full_history_agent.runtime.clients.loading')
-    loading.detect_format = Mock(side_effect=AssertionError('No model loading during correction'))
-    monkeypatch.setitem(sys.modules, loading.__name__, loading)
-    spec = spec_from_file_location('full_history_agent.runtime.correction_test', agent_source / 'full_history_agent/runtime/agent.py')
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    runtime = module.Runtime.__new__(module.Runtime)
-    runtime.commander = Mock()
-    runtime.commander.exchanges = []
-    runtime.commander.input_elements = [{}]
-    runtime.commander._format_batch.return_value = ['prompt']
-    runtime.commander.format_coached_response.side_effect = lambda answer: (answer, json.dumps(answer))
-    request = AgentRequest(request_id='materialize', inputs=[alternative.parent.agent_input()])
-    runtime.validate_request(request)
-    output, = runtime.process(request)
-    assert output.status == 'completed'
-    assert output.output == decision
-    runtime.commander.process_batched_entry.assert_not_called()
-    alternative.apply_agent_output(output)
-    run.graph.add_new_running_nodes([alternative])
+    # Exercise Gen's HTTP response validation, graph registration and skill
+    # handoff with a deterministic agent response; no agent package is imported.
+    def materialize(url: str, *, json: dict, timeout: float):
+        assert url == 'http://agent.example/v1/responses'
+        request = AgentRequest.model_validate(json)
+        original_input, = request.inputs
+        assert original_input.memory == node.parent.situation.memory
+        assert original_input.attributes == node.parent.situation.attributes
+        assert original_input.extra_keys['coaching']['kind'] == 'replace_decision'
+        output = AgentOutput(request_id=request.request_id, source_id=original_input.id,
+            candidate_index=0, status='completed', memory=original_input.memory,
+            output=AgentDecision.model_validate(original_input.extra_keys['coaching']['decision']))
+        response = Mock()
+        response.json.return_value = [output.model_dump(mode='json')]
+        return response
+
+    monkeypatch.setattr('magma_gen.agents.base.generic_agent.requests.post', materialize)
+    agent = BaseAgentManager('http://agent.example', 1, run.graph, run.end_manager, skill_types=[])
+    agent.skill_manager = Mock()
+    answers = agent._send_coaching_pending([alternative])
+    agent._register_agent_answers(answers)
+    agent.agent_coaching_manager.complete_coaching_pending_nodes([alternative])
+    assert run.counters.get_stage_progress(0).pending == 0
+    assert run.counters.get_stage_progress(0).running == 1
+    assert alternative.answer.say == decision.say
+    assert [call.name for call in alternative.answer.get_action()] == [call.name for call in decision.tool_calls]
+    registrations = agent.skill_manager.register.call_args.args[0]
+    assert registrations[alternative.id].state_ref == node.parent.get_skill_state_ref()
+    assert registrations[alternative.id].execution_context.attributes == node.parent.situation.attributes
     alternative.set_step_summary(StepStatusSummary([], StageSuccess.FINISH, StageState.OPTIMAL,
                                                   len(decision.tool_calls), 0))
     run.graph.node_ended(alternative.id)
@@ -611,6 +613,178 @@ def test_graph_index_retains_completed_nodes_and_resets(manual_run):
         graph.get_node(manual_run.nodes[0].id)
 
 
+@pytest.mark.parametrize('duplicate', ['within_batch', 'running', 'completed'])
+def test_graph_rejects_duplicate_nodes_before_changing_counters(manual_run, duplicate):
+    run = manual_run
+    node = AgentNode(run.nodes[-1].parent, run.graph.get_new_node_id(), run.nodes[-1].answer)
+    if duplicate == 'within_batch':
+        batch = [node, node]
+    elif duplicate == 'running':
+        run.graph.add_new_running_nodes([node])
+        batch = [node]
+    else:
+        batch = [run.nodes[-1]]
+    before = run.counters.get_stage_progress(0)
+    registered = dict(run.graph.nodes_by_id)
+    with pytest.raises(ValueError, match='unique'):
+        run.graph.add_new_running_nodes(batch)
+    assert run.counters.get_stage_progress(0) == before
+    assert run.graph.nodes_by_id == registered
+    if duplicate == 'running':
+        run.graph.node_ended(node.id)
+        with pytest.raises(KeyError):
+            run.graph.node_ended(node.id)
+        assert run.counters.get_stage_progress(0).running == 0
+
+
+def test_graph_batch_runs_only_valid_agent_candidates(manual_run, monkeypatch):
+    run = manual_run
+    run.end_manager.try_enqueue_format_coaching = Mock(return_value=1)
+    agent = BaseAgentManager('http://agent.example', 4, run.graph, run.end_manager, skill_types=[])
+    agent.skill_manager = Mock()
+    agent.skill_manager.get_api.return_value = []
+    run.graph.start_root_nodes([run.nodes[0].parent.situation.copy_with()], [SkillStateRef(10)])
+    run.graph.start_pending_updates()
+    work, = run.graph.extract_pending_work(1)
+    assert run.counters.get_stage_progress(0).pending == 1
+
+    def respond(url: str, *, json: dict, timeout: float):
+        request = AgentRequest.model_validate(json)
+        entry, = request.inputs
+        assert entry.num_outputs == 4
+        common = {'request_id': request.request_id, 'source_id': entry.id, 'memory': entry.memory}
+        outputs = [
+            {**common, 'candidate_index': 0, 'status': 'completed', 'output': {'say': 'Done'}},
+            {**common, 'candidate_index': 1, 'status': 'completed', 'output': {'tool_calls': [
+                {'name': 'pick', 'target_robot_name': 'left', 'arguments': {'object': 'cup'}}]}},
+            {**common, 'candidate_index': 2, 'status': 'completed', 'output': {'say': 'Mixed', 'tool_calls': [
+                {'name': 'pick', 'target_robot_name': 'left'}]}},
+            {**common, 'candidate_index': 3, 'status': 'error', 'error': {'code': 'format', 'message': 'Malformed output'}},
+        ]
+        response = Mock()
+        response.json.return_value = outputs
+        return response
+
+    monkeypatch.setattr('magma_gen.agents.base.generic_agent.requests.post', respond)
+    answers = agent._send_pending_to_model([work.situation_node])
+    agent._register_agent_answers(answers)
+    run.graph.end_pending_updates()
+    assert len(work.situation_node.childs) == 4
+    assert len(answers) == 2
+    assert all(isinstance(answer, ValidAgentAnswer) for answer in answers.values())
+    assert run.counters.get_stage_progress(0).running == 2
+    assert run.counters.get_stage_progress(0).pending == 0
+    assert run.end_manager.try_enqueue_format_coaching.call_count == 2
+    assert set(agent.skill_manager.register.call_args.args[0]) == set(answers)
+    invalid = work.situation_node.childs[2:]
+    assert all(isinstance(node.answer, BadAgentAnswer) for node in invalid)
+    assert all(node.id not in run.graph.nodes_by_id for node in invalid)
+    for node_id in answers:
+        run.graph.node_ended(node_id)
+    assert run.counters.get_stage_progress(0).running == 0
+
+
+@pytest.mark.parametrize('invalid', ['request_id', 'source_id', 'candidate_index', 'missing', 'duplicate', 'extra', 'json', 'connection'])
+def test_invalid_agent_http_response_fails_before_graph_mutation(manual_run, monkeypatch, invalid):
+    from requests import ConnectionError
+
+    run = manual_run
+    agent = BaseAgentManager('http://agent.example', 1, run.graph, run.end_manager, skill_types=[])
+    agent.skill_manager = Mock()
+    agent.skill_manager.get_api.return_value = []
+    situation = run.nodes[-1].parent
+    before = list(situation.childs)
+    registered = dict(run.graph.nodes_by_id)
+
+    def respond(url: str, *, json: dict, timeout: float):
+        request = AgentRequest.model_validate(json)
+        if invalid == 'connection':
+            raise ConnectionError('Server unavailable')
+        output = AgentOutput(request_id=request.request_id, source_id=request.inputs[0].id,
+            candidate_index=0, status='completed', output=AgentDecision(say='Done')).model_dump(mode='json')
+        if invalid in {'request_id', 'source_id', 'candidate_index'}:
+            output[invalid] = 'wrong-request' if invalid == 'request_id' else 99
+        if invalid == 'extra':
+            output['unknown_field'] = True
+        data = [] if invalid == 'missing' else [output, output] if invalid == 'duplicate' else [output]
+        response = Mock()
+        if invalid == 'json':
+            response.json.side_effect = ValueError('Invalid JSON')
+        else:
+            response.json.return_value = data
+        return response
+
+    monkeypatch.setattr('magma_gen.agents.base.generic_agent.requests.post', respond)
+    with pytest.raises((ValueError, RuntimeError)):
+        agent._send_pending_to_model([situation])
+    assert situation.childs == before
+    assert run.graph.nodes_by_id == registered
+    assert run.counters.get_stage_progress(0).running == 0
+    agent.skill_manager.register.assert_not_called()
+
+
+def test_agent_background_failure_is_reported_to_runner_without_starting_thread(manual_run, monkeypatch):
+    run = manual_run
+    agent = BaseAgentManager('http://agent.example', 1, run.graph, run.end_manager, skill_types=[])
+    agent.skill_manager = Mock()
+    agent.skill_manager.get_api.return_value = []
+    run.graph.start_root_nodes([run.nodes[0].parent.situation.copy_with()], [SkillStateRef(10)])
+    failure = RuntimeError('Transport failed')
+    monkeypatch.setattr(agent, 'send_to_container', Mock(side_effect=failure))
+    agent._periodic_computing_of_actions(interval=0)
+    assert not agent.thread_running
+    assert not agent.thread.is_alive()
+    with pytest.raises(RuntimeError, match='Transport failed') as error:
+        agent.still_running()
+    assert error.value is failure
+    assert not run.graph.running
+
+
+def test_graph_background_failure_overrides_pending_work(manual_run):
+    graph = manual_run.graph
+    graph.thread_running = False
+    manual_run.counters.trajectory_available.set()
+    graph.thread.join(timeout=2)
+    graph.enqueue_model_work(manual_run.nodes[0].parent)
+    graph.thread_exception = RuntimeError('Trajectory release failed')
+    with pytest.raises(RuntimeError, match='Trajectory release failed'):
+        graph.keep_alive()
+
+
+@pytest.mark.parametrize('invalid', ['cycle', 'duplicate_root', 'duplicate_candidate', 'parent'])
+def test_runtime_graph_export_rejects_invalid_topology_before_writing(manual_run, invalid):
+    run = manual_run
+    root = run.graph.root_nodes[0]
+    if invalid == 'cycle':
+        run.nodes[-1].alternatives.append(root)
+    elif invalid == 'duplicate_root':
+        run.graph.root_nodes.append(root)
+    elif invalid == 'duplicate_candidate':
+        run.nodes[-1].id = run.nodes[0].id
+    else:
+        run.nodes[-1].parent = root
+    folder = run.cache / 'export'
+    folder.mkdir()
+    with pytest.raises(ValueError):
+        run.graph.export(str(folder))
+    assert not list(folder.iterdir())
+
+
+def test_graph_reset_clears_pending_update_batches(manual_run):
+    graph = manual_run.graph
+    graph.enqueue_model_work(manual_run.nodes[0].parent)
+    graph.start_pending_updates()
+    graph.extract_pending_work(1)
+    assert graph.updating_env
+    graph.reset()
+    assert not graph.updating_env
+    assert not graph.update
+    assert not graph.root_nodes
+    assert not graph.has_pending()
+    assert not graph.nodes_by_id
+    assert graph.get_new_node_id() == 1
+
+
 def test_control_ownership_expiration_idempotency_and_shutdown(monkeypatch):
     now = [100.0]
     monkeypatch.setattr('magma_gen_gui.control.monotonic', lambda: now[0])
@@ -780,8 +954,8 @@ def test_http_transport_retransmission_creates_only_one_intervention(manual_run,
         assert not viewer.failed.is_set()
 
 
-@pytest.mark.parametrize('flag', ['--coaching-provider', '--coaching-endpoint'])
-def test_cli_rejects_retired_human_provider_flags(monkeypatch, flag):
+@pytest.mark.parametrize('flag', ['--coaching-provider', '--coaching-endpoint', '--scenarios', '-s'])
+def test_cli_rejects_retired_or_unimplemented_options(monkeypatch, flag):
     from magma_gen.launch import parse_args
     monkeypatch.setattr(sys, 'argv', ['magma-gen', flag, 'old'])
     with pytest.raises(SystemExit):
@@ -794,9 +968,11 @@ def test_viewer_receives_execution_summary_when_tool_node_finishes(manual_run):
     from magma_gen_gui.store import GraphStore
 
     run = manual_run
-    node = run.nodes[-1]
-    node.answer = ValidAgentAnswer(node.parent.get_id(), node.get_step_level(), '',
-                                  [Call('pick', {'object': 'cup'}, 'left')])
+    parent = run.nodes[-1].parent
+    node = AgentNode(parent, run.graph.get_new_node_id(),
+        ValidAgentAnswer(parent.get_id(), parent.get_step_level(), '',
+                         [Call('pick', {'object': 'cup'}, 'left')]))
+    parent.add_child(node)
     node.execution_finished = False
     node.step_summary = None
     store = GraphStore()

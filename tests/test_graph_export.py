@@ -20,6 +20,7 @@ from magma_gen import launch_export
 from magma_gen import __version__
 from magma_gen.version import validate_generator_version
 from magma_gen.graph import AgentNode
+from magma_gen.graph.node_info import NodeResult, StageStat
 from magma_gen.storage.reader import SavedGraph
 
 
@@ -73,7 +74,7 @@ def test_export_reads_graph_and_calls_local_provider(saved_graph, monkeypatch):
     assert 'format_version' not in manifest
 
     # A producer upgrade invalidates the completed export without changing the rows.
-    monkeypatch.setattr(launch_export, '__version__', '2.0.0b3')
+    monkeypatch.setattr(launch_export, '__version__', '2.0.1')
     launch_export.main(args)
     assert export.call_count == 2
     newer = json.loads((saved_graph / 'datasets/export_manifest.json').read_text())
@@ -146,36 +147,92 @@ def test_viewer_lists_legacy_graphs_with_explanation(saved_graph):
         catalog.graph(run['id'], 0)
 
 
-def test_offpolicy_export_uses_shared_manifest_without_changing_examples(tmp_path):
-    from importlib.metadata import version
-    from full_history_agent.export.offpolicy.format import HRAgentFormat
-    from magma_offpolicy_gen.agents.base import ExportOptions
-    from magma_offpolicy_gen.export.pipeline import export_bundle
+@pytest.fixture
+def branched_saved_graph(saved_graph):
+    path = saved_graph / '0.json'
+    root = json.loads(path.read_text())
+    root['candidates'][0]['links'] = [
+        {'situation_id': 2, 'kind': 'next'}, {'situation_id': 3, 'kind': 'alternative'},
+    ]
+    path.write_text(json.dumps(root))
+    for situation_id, candidate_id, stage_id in [(2, 2, 1), (3, 3, 0)]:
+        child = SituationRecord.model_validate(root).model_copy(deep=True)
+        child.id = situation_id
+        child.parent_id = 1
+        child.stage_id = stage_id
+        candidate, = child.candidates
+        candidate.id = candidate_id
+        candidate.parent_id = 1
+        candidate.stage_id = stage_id
+        candidate.links = []
+        if situation_id == 3:
+            candidate.origin = 'coaching'
+            candidate.coaching_source = {'origin': 'human', 'node_id': 2, 'command_id': 'manual',
+                'diagnosis': {'decision_index': 1, 'reason': 'Wrong choice', 'expected_decision': 'Correct choice'}}
+        (saved_graph / f'{situation_id}.json').write_text(child.model_dump_json())
+    return saved_graph
 
-    folder = tmp_path / 'source' / 'hr'
-    folder.mkdir(parents=True)
-    (folder / 'config.json').write_text(json.dumps({'seed': 42, 'task_definition': 'unused.Definition',
-                                                   'tools': [], 'persistent_rules': []}))
-    example = {'input': {'instruction': 'Hello', 'instruction_role': 'USER', 'history': [],
-                         'attributes': {}, 'memory': {}}, 'target': {'say': 'Hi', 'action': {}}}
-    path = folder / 'data_0.json'
-    original = json.dumps(example)
-    path.write_text(original)
-    options = ExportOptions(1, augment=False, skip_existing=True)
-    summary = export_bundle(HRAgentFormat(), folder.parent, tmp_path / 'dataset', options)
-    rows = json.loads(summary.files['hr_data.json'].read_text())
-    assert len(rows) == 1
-    assert rows[0]['instruction'] == 'Hello'
-    assert json.loads(rows[0]['output']) == example['target']
-    manifest_path = tmp_path / 'dataset' / 'export_manifest.json'
-    manifest = json.loads(manifest_path.read_text())
-    assert manifest['producer'] == {'package': 'magma-offpolicy-gen', 'version': version('magma-offpolicy-gen')}
-    assert 'format_version' not in manifest
-    timestamp = manifest_path.stat().st_mtime_ns
-    again = export_bundle(HRAgentFormat(), folder.parent, tmp_path / 'dataset', options)
-    assert again.rows == summary.rows
-    assert manifest_path.stat().st_mtime_ns == timestamp
-    assert path.read_text() == original
+
+def test_reader_preserves_branches_and_human_provenance(branched_saved_graph):
+    graph = SavedGraph(branched_saved_graph)
+    assert set(graph.situations) == {0, 2, 3}
+    assert set(graph.candidates) == {1, 2, 3}
+    assert [link.kind for link in graph.candidates[1].links] == ['next', 'alternative']
+    assert graph.situations[2].stage_id == 1
+    assert graph.candidates[3].coaching_source['command_id'] == 'manual'
+    assert graph.candidates[3].coaching_source['diagnosis']['reason'] == 'Wrong choice'
+    assert graph.candidate_inputs[3].memory == graph.situations[0].input.memory
+
+
+@pytest.mark.parametrize('invalid', [
+    'situation_id', 'parent', 'candidate_id', 'candidate_parent', 'stage',
+    'cycle', 'repeated_link', 'missing', 'symlink', 'invalid_output', 'roots',
+])
+def test_reader_rejects_malformed_graph_topology(branched_saved_graph, invalid):
+    folder = branched_saved_graph
+    path = folder / '2.json'
+    data = json.loads(path.read_text())
+    candidate = data['candidates'][0]
+    if invalid == 'situation_id':
+        data['id'] = 99
+    elif invalid == 'parent':
+        data['parent_id'] = 99
+    elif invalid == 'candidate_id':
+        candidate['id'] = 1
+    elif invalid == 'candidate_parent':
+        candidate['parent_id'] = 99
+    elif invalid == 'stage':
+        candidate['stage_id'] = 99
+    elif invalid == 'cycle':
+        candidate['links'] = [{'situation_id': 0, 'kind': 'next'}]
+    elif invalid == 'repeated_link':
+        candidate['links'] = [{'situation_id': 3, 'kind': 'next'}]
+    elif invalid == 'invalid_output':
+        candidate['output'] = None
+    elif invalid == 'roots':
+        metadata = json.loads((folder / 'config.json').read_text())
+        metadata['roots'] = [0, 0]
+        (folder / 'config.json').write_text(json.dumps(metadata))
+    if invalid == 'missing':
+        path.unlink()
+    elif invalid == 'symlink':
+        path.unlink()
+        path.symlink_to(folder / '0.json')
+    else:
+        path.write_text(json.dumps(data))
+    with pytest.raises((ValueError, OSError)):
+        SavedGraph(folder)
+
+
+@pytest.mark.parametrize('identity', [('other-agent', '1'), ('example', '2')])
+def test_export_rejects_incompatible_agent_identity(saved_graph, monkeypatch, identity):
+    provider = SimpleNamespace(agent_id=identity[0], agent_version=identity[1], export=Mock())
+    monkeypatch.setattr(launch_export, 'load_exporter', Mock(return_value=provider))
+    args = argparse.Namespace(folder_name=saved_graph, agent='example', options=None,
+        skip_pre_made=False, validation_ratio=.05, split_seed=42, shuffle_seed=42)
+    with pytest.raises(ValueError, match='No compatible generation graphs'):
+        launch_export.main(args)
+    provider.export.assert_not_called()
 
 
 def test_runner_writes_installed_package_version(tmp_path):
@@ -223,3 +280,10 @@ def test_mixed_message_and_tool_calls_are_bad_agent_answer():
     assert node.get_answer().reason == (
         "The agent returned both a message and tool calls."
     )
+
+
+def test_empty_stage_score_is_defined_without_division_by_zero():
+    result = NodeResult()
+    result.add_stage(0, StageStat())
+    assert result.get_stage_score(0) == (0, 0)
+    assert result.get_stage_score(1) == (0, 0)

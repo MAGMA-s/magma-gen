@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from threading import RLock
 from time import monotonic
 from typing import Any
 import json
-import re
 from uuid import uuid5, NAMESPACE_URL
 
 from magma_gen.storage.reader import SavedGraph, validate_graph_metadata

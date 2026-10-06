@@ -245,13 +245,12 @@ class GenerationRunner(ABC):
             )
         except BaseException:
             # Construction can fail before the caller receives a runner to close.
-            if remote is not None:
-                try:
-                    remote.close()
-                except Exception:
-                    logging.getLogger("RUNNER").exception(
-                        "Unable to close remote coaching after initialization failed"
-                    )
+            try:
+                self.end_process()
+            except Exception:
+                logging.getLogger("RUNNER").exception(
+                    "Unable to clean up generation after initialization failed"
+                )
             raise
 
     @abstractmethod
@@ -508,33 +507,37 @@ class GenerationRunner(ABC):
         self._ended = True
         if self.viewer_client is not None:
             self.viewer_client.stop_accepting()
-        self.agent_manager.stop_requested.set()
-        if self.remote_coaching is not None:
+        agent = getattr(self, "agent_manager", None)
+        graph = getattr(self, "data_manager", None)
+        coaching = getattr(self, "coaching_manager", None)
+        if agent is not None:
+            agent.stop_requested.set()
+        if graph is not None:
+            graph.thread_running = False
+            self.counter_manager.trajectory_available.set()
+        if coaching is not None:
+            coaching.thread_running = False
+            with coaching.shared_state.dispatch_condition:
+                coaching.shared_state.dispatch_condition.notify_all()
+        if getattr(self, "remote_coaching", None) is not None:
             try:
                 self.remote_coaching.close()
             except Exception:
                 # Report cleanup failures without hiding the generation error.
-                self.logger.exception("Unable to close remote coaching session during shutdown")
-        self.agent_manager.thread_running = False
-        self.data_manager.thread_running = False
-        self.counter_manager.trajectory_available.set()
-        if self.coaching_manager is not None:
-            self.coaching_manager.thread_running = False
-            with self.coaching_manager.shared_state.dispatch_condition:
-                self.coaching_manager.shared_state.dispatch_condition.notify_all()
-        for manager in (self.agent_manager, self.data_manager, self.coaching_manager):
+                logging.getLogger("RUNNER").exception("Unable to close remote coaching session during shutdown")
+        if agent is not None:
+            agent.thread_running = False
+        for manager in (agent, graph, coaching):
             if manager is not None and manager.thread.is_alive():
                 manager.thread.join(timeout=1.0)
-        if self.general_worker is not None:
+        if getattr(self, "general_worker", None) is not None:
             self.general_worker.close()
         if self.observer is not None:
             self.observer.finish()
         if hasattr(self, "_env_ref"):
             self._env_ref.close()
-        if self.coaching_manager is not None:
-            self.coaching_manager.example_registry.clear_pending()
-        # Stop the thread
-        self.agent_manager.thread_running = False
+        if coaching is not None:
+            coaching.example_registry.clear_pending()
 
     def keep_alive(self) -> bool:
         """

@@ -4,7 +4,7 @@ from itertools import count
 import json
 from typing import Any, Dict, Optional
 
-from magma_gen.graph import AgentNode, StepStatusSummary
+from magma_gen.graph import AgentNode
 
 from magma_core.simulation.data_structures import RobotToolStatus, ToolErrorFlag
 from magma_core.simulation.agents import AgentAnswer

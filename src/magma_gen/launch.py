@@ -50,7 +50,7 @@ def _non_negative_int(value: str) -> int:
     return parsed
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Launch Magma Training Dual Training")
+    parser = argparse.ArgumentParser(description="Generate robotic interaction data with MAGMA")
     parser.add_argument(
         "folder_name",
         type=str,
@@ -75,13 +75,6 @@ def parse_args():
         type=str,
         default=None,
         help="The name of the specific Task Definition class : 'scenario_name.task_class_name'. It won't use the curriculum building but the task is build dynamically."
-    )
-    group.add_argument(
-        "--scenarios", "-s",
-        type=str,
-        nargs="+",
-        default=['all'],
-        help="The names of scenarios to load tasks from. You can specify 'all' to do on all possible tasks. It will use the curriculum system"
     )
 
     parser.add_argument(
@@ -182,6 +175,8 @@ def parse_args():
         parser.error("--viewer/--viewer-port were removed. Start magma-gen viewer separately.")
     if any(arg.split("=", 1)[0] in {"--coaching-provider", "--coaching-endpoint"} for arg in sys.argv[1:]):
         parser.error("--coaching-provider/--coaching-endpoint were removed. Coaching uses configured LLM backends.")
+    if any(arg.split("=", 1)[0] in {"--scenarios", "-s"} for arg in sys.argv[1:]):
+        parser.error("Curriculum generation was never implemented. Use --preset or --definition.")
     args, unknown = parser.parse_known_args()
 
     # Parse extra --key value pairs
@@ -292,7 +287,7 @@ def resolve_config_path(path: Optional[str]) -> Optional[Path]:
 
 
 def main(args):
-    from .runners import GenerationTaskRunner, GenerationScenarioRunner
+    from .runners import GenerationTaskRunner
 
     print(f"[MAGMA-GEN] Loading...")
 
@@ -304,12 +299,12 @@ def main(args):
     from magma_gen.observation.client import ViewerClient
     from magma_gen.observation import GraphObserver
     f_path = os.path.join("output", args.folder_name)
-    target = args.preset or args.definition or ", ".join(args.scenarios)
+    target = args.preset or args.definition
     metadata = {
         "run_id": str(uuid4()), "path": str(Path(f_path).resolve()),
-        "scenario": target.split(".", 1)[0] if args.preset or args.definition else target,
+        "scenario": target.split(".", 1)[0],
         "target": target,
-        "target_kind": "preset" if args.preset else "definition" if args.definition else "scenario",
+        "target_kind": "preset" if args.preset else "definition",
         "generator_version": __version__,
     }
     client = ViewerClient.connect(metadata)
@@ -355,23 +350,8 @@ def main(args):
                 output_folder=f_path,
                 judge=not args.no_judge,
             )
-        elif len(args.scenarios) > 0:
-            if args.skills:
-                raise ValueError("--skills is only supported with --preset or --definition")
-            if args.extra != {}:
-                print(f"[RUNNER] You use the --scenario and specified some extra args : {args.extra.keys()}. They will be ignored.")
-            runner = GenerationScenarioRunner(
-                args.scenarios,
-                magma_config=magma_config,
-                open_gui=args.gui,
-                observer=observer,
-                viewer_client=client,
-                run_metadata={key: value for key, value in metadata.items() if key != "path"},
-                output_folder=f_path,
-                judge=not args.no_judge,
-            )
         else:
-            raise RuntimeError("Please specify either task or scenarios.")
+            raise ValueError("Please specify --preset or --definition.")
 
         runner.run()
         completed = True

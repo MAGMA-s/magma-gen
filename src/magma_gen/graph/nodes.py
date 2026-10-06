@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from __future__ import annotations
-from copy import deepcopy
 from itertools import count
 from magma_core.protocol.agent import AgentInput, AgentInstruction, AgentOutput
 from magma_core.domain.agent_call import Call

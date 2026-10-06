@@ -22,7 +22,7 @@ from magma_gen.coaching.coach_structure import (
 from magma_gen.coaching.examples import CoachingExampleRegistry
 from .router import CoachingRouter
 
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import Dict, List, Optional
 import threading, logging
 
 

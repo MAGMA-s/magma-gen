@@ -3,7 +3,7 @@
 
 from queue import Queue
 from dataclasses import dataclass
-from typing import List, Optional, Union, Dict, Any
+from typing import List, Optional, Union
 import logging
 
 from magma_core.simulation.data_structures import (

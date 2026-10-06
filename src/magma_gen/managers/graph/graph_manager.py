@@ -2,12 +2,11 @@
 # Copyright (c) 2026, Loan Bernat
 
 from queue import Queue
-from typing import Dict, List, Optional, Union, Tuple
+from typing import Dict, List, Optional, Union
 import logging, threading
-import os, json
+import os
 from magma_gen.observation import GraphObserver
 
-from magma_core.simulation.data_structures import EmptyInstruction
 from magma_core.workers import LMWorker, LMWorkerPool
 
 from magma_gen.graph.nodes import (
@@ -83,23 +82,32 @@ class GraphManager(
     def export(self, output_folder_path: str) -> NodeResult:
         from pathlib import Path
         from magma_gen.storage.records import situation_record
-        final = NodeResult()
-        for root in self.root_nodes:
-            final.merge(root.compute_node_result())
         pending = list(self.root_nodes)
-        visited = set()
+        situations: list[SituationNode] = []
+        visited: set[int] = set()
+        candidate_ids: set[int] = set()
         folder = Path(output_folder_path)
         while pending:
-            node = pending.pop(0)
+            node = pending.pop()
             if node.storage_id in visited:
                 raise ValueError("A situation appears more than once in the graph")
             visited.add(node.storage_id)
+            situations.append(node)
+            for candidate in node.childs:
+                if candidate.id in candidate_ids or candidate.parent is not node:
+                    raise ValueError("Duplicate agent node or inconsistent graph parent")
+                candidate_ids.add(candidate.id)
+                if candidate.child is not None:
+                    pending.append(candidate.child)
+                pending.extend(candidate.alternatives)
+        # Validate reachability before recursive scoring, so malformed topology
+        # is rejected without recursion errors or partially written situations.
+        final = NodeResult()
+        for root in self.root_nodes:
+            final.merge(root.compute_node_result())
+        for node in situations:
             record = situation_record(node)
             temporary = folder / f"{node.storage_id}.json.tmp"
             temporary.write_text(record.model_dump_json(indent=2), encoding="utf-8")
             os.replace(temporary, folder / f"{node.storage_id}.json")
-            for candidate in node.childs:
-                if candidate.child is not None:
-                    pending.append(candidate.child)
-                pending.extend(candidate.alternatives)
         return final

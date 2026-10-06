@@ -13,7 +13,6 @@ class TaskGenerator:
     ) -> None:
         self.max_total_target_tool_calls = max_total_target_tool_calls
 
-    # on y ajoutera après un moyen de gérer la difficultée
     def generate(self, definition: TaskDefinition) -> BaseTask:
         task = definition.build_default_task()
         task.stages = []
@@ -31,7 +30,6 @@ class TaskGenerator:
         while total_target_tool_calls < self.max_total_target_tool_calls:
             request_index = state.properties.get("_generator_request_index", 0)
             tool_call_index = state.properties.get("_generator_tool_call_index", 0)
-            # print("state : ", state)
             requests: List[BaseRequest] = []
             weights = []
             for r in definition.active_requests:
@@ -45,8 +43,6 @@ class TaskGenerator:
 
             req = random.choices(requests, weights=weights, k=1)[0]
             
-            # print(f"sampling : {req.__class__.__name__}")
-            # print("--------")
             parameters = req.sample_parameters(state)
             stages = req.create_stages(state, parameters)
             request_type = type(req).__name__
@@ -69,6 +65,11 @@ class TaskGenerator:
             sampled_target_tool_calls = sum(
                 target for target in sampled_targets if target is not None
             )
+            if sampled_target_tool_calls <= 0:
+                raise ValueError(
+                    f"Request {request_type} must generate stages with a positive "
+                    "total target_tool_calls so generation can make progress"
+                )
 
             if (
                 task.stages
@@ -82,8 +83,6 @@ class TaskGenerator:
                 detection_tool_names,
             )
 
-            # print([f"{st.__class__.__name__} -> {st.get_stage_input().instruction.get_content()} "for st in s])
-            # print("----------")
             task.stages.extend(stages)
             total_target_tool_calls += sampled_target_tool_calls
             state = req.apply_request(state, parameters)

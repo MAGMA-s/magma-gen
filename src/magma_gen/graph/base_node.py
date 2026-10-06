@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from __future__ import annotations
-from typing import Dict, List, Optional, Union
+from typing import Optional
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from magma_core.protocol.agent import JsonObject
 
-from magma_core.simulation.data_structures import Situation
 from .data_structure import NodeInjection
-from .node_info import NodeCoachingInfo, NodeResult
+from .node_info import NodeCoachingInfo
 
 class Node(ABC):
 

@@ -27,7 +27,7 @@ class NodeResult:
 
     def get_stage_score(self, stage_id : int) -> Tuple[float,float]:
         stat = self.stage_stats.get(stage_id,None)
-        if not stat:
+        if stat is None or stat.total == 0:
             return 0,0
         return stat.optimal/stat.total, stat.non_optimal/stat.total
     

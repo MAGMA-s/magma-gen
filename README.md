@@ -4,8 +4,9 @@ Generate robotic interaction data through simulation with MAGMA. MAGMA-GEN
 coordinates an HTTP agent, task scenarios, and a motion planner, saves generation
 graphs, and provides an optional web viewer for live and saved runs.
 
-**Version 2.0.0b2 is the second beta of v2.** APIs, configuration, and output formats
-may change before the stable release. End-to-end validation is still in progress.
+**Version 2.0.0 is the first stable release.** Inference and coaching use the
+shared agent–core HTTP protocol `2.0`; saved files identify their Gen producer
+with the installed package version.
 
 [Official documentation](https://magma-rob.github.io/docs/intro) ·
 [Report an issue](https://github.com/MAGMA-rob/magma-gen/issues)
@@ -15,25 +16,25 @@ may change before the stable release. End-to-end validation is still in progress
 Python 3.12 is required. Simulation installation has been checked on Linux x86_64.
 GPU rendering also requires compatible system drivers.
 
-Install the beta with the web viewer:
+Install with the web viewer:
 
 ```bash
-python -m pip install "magma_gen[gui]==2.0.0b2"
+python -m pip install "magma_gen[gui]==2.0.0"
 ```
 
 For generation without the viewer dependencies:
 
 ```bash
-python -m pip install "magma_gen==2.0.0b2"
+python -m pip install "magma_gen==2.0.0"
 ```
 
-Both install `magma_core[simulation]>=2.0.0b3,<3.0.0` and
+Both install `magma_core[simulation]>=2.0.1,<3.0.0` and
 `magma_scenarios>=2.0.0,<3.0.0`, along with their Python dependencies. The viewer
 is included in the package; users do not need Node.js to run it.
 
-The version is pinned explicitly because this is a prerelease. To request the
-latest available version, including prereleases, use
-`python -m pip install --upgrade --pre "magma_gen[gui]"`.
+To update to the latest stable version, use
+`python -m pip install --upgrade "magma_gen[gui]"`. Publish/install Core 2.0.1
+before deploying Gen 2.0.0, and update and restart the agent server separately.
 
 ## Usage
 
@@ -46,6 +47,10 @@ magma-gen run --help
 magma-gen batch --help
 magma-gen export --help
 ```
+
+Generation supports a task preset (`--preset`) or a task definition
+(`--definition`). The former curriculum option `--scenarios`/`-s` was never
+implemented and is rejected before any service call or output cleanup.
 
 To browse live or saved generations:
 
@@ -197,38 +202,60 @@ Use the address actually configured for generation. Expect
 full-history model, `coaching_resume=true` and the three specialized coaches.
 Llama remains excluded; HSR/TSR retain their explicit coaching limitations.
 
-### Workspace validation
+### Development and validation
 
-With the local packages and their real dependencies installed, run from the
-workspace root:
+The test suite uses fake graphs, simulated agent responses and the viewer's
+in-memory HTTP client. It does not start a model, a remote service, a listening
+HTTP server, or a physical simulation. Core and scenarios are declared runtime
+dependencies; no other agent, benchmark or off-policy package is needed.
+
+From this repository, install the package and its test dependencies:
 
 ```bash
-python -m pytest magma-core-dev/tests magma-gen-dev/tests magma-bench-dev/tests \
-  --import-mode=importlib -p no:launch_testing -p no:launch_ros -q
-python -m compileall -q magma-core-dev/src magma-gen-dev/src agents/full-history-agent/src \
-  agents/history-summarized-agent/src agents/tsr-agent/src magma-offpolicy-gen/src
+python -m pip install -e ".[dev]"
+python -m pytest tests --import-mode=importlib -q
+python -m compileall -q src tests
 ```
 
-From `magma-gen-dev/frontend`, run `npm run build` for TypeScript checks and the
-viewer bundle. HTTP tests use deterministic workers and in-memory clients,
-without loading models, running physical simulations or restarting servers.
-They validate source contracts; `/v1/info` verifies the actual running server.
-Benchmark formats are unchanged. The benchmark generator's existing `<2.0.0`
-dependency constraints remain a separate compatibility issue.
+Node.js 20.19+ is only needed to develop or build the viewer:
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+python -m pip install build twine
+python -m build
+python -m twine check --strict dist/*
+```
+
+Build the frontend before creating distributions so both the wheel and source
+archive contain its compiled assets. The source archive also includes the
+changelog, frontend sources and tests. The publication workflow checks the tag,
+source tests, installed wheel tests and packaged viewer assets before upload.
+These automated checks do not replace an end-to-end run against your chosen
+agent, planner and simulation environment.
 
 See the [official documentation](https://magma-rob.github.io/docs/intro) for
 configuration, generation examples, agent setup, and custom scenario packages.
 
 ## Install from source
 
-Install this release from GitHub, with the viewer:
+Clone the release and build the viewer before installing from source:
 
 ```bash
-python -m pip install "magma_gen[gui] @ git+https://github.com/MAGMA-rob/magma-gen.git@v2.0.0b2"
+git clone --branch v2.0.0 https://github.com/MAGMA-rob/magma-gen.git
+cd magma-gen/frontend
+npm ci
+npm run build
+cd ..
+python -m pip install ".[gui]"
 ```
 
-This uses the tagged source and resolves its dependencies from PyPI. For local
-Python development, clone the repository and run `python -m pip install -e ".[gui]"`.
+Compiled viewer assets are generated locally and are not stored in Git. A direct
+VCS installation does not build them; use the PyPI wheel for a prebuilt viewer.
+For local Python development, use `python -m pip install -e ".[dev]"` after the
+frontend build. Dependencies are resolved from PyPI.
 
 ## License
 

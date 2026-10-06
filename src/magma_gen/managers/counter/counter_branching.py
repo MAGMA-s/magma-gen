@@ -20,7 +20,6 @@ class BranchingCounterManager(BaseCounterManager):
         """
         with self.counter_lock:
             snapshot = self._build_extracted_snapshot()
-            # print([f"stage {k} : {v.to_str()}" for k,v in self.per_stage_nb.items()])
 
         if len(snapshot) == 0:
             return []
@@ -40,15 +39,10 @@ class BranchingCounterManager(BaseCounterManager):
             nb = 0
             if s.is_finish and not s.has_completed_stage:
                 nb = self.max_launch - len(snapshot[i].optimal_suc) - len(snapshot[i].optimal_done) - len(snapshot[i].acceptable_done) - len(snapshot[i].acceptable_suc)
-                # print(f"Stage {i} is finish but not completed : missing {nb} success trajectory")
                 if nb < 0:
                     raise RuntimeError("Missing < 0")
             need_data.append(nb)
 
-        # print("Finished stage : ", finished_stage)
-        # print("need data : ", need_data)
-        # print("traj suceed : ", [len(s.optimal_done) + len(s.acceptable_done) + len(s.acceptable_suc) + len(s.optimal_suc) for s in snapshot])
-        # print("traj launched : ", [len(s.optimal_done) + len(s.acceptable_done) for s in snapshot])
 
         def recursive_extract_node(idx : int, send_quantity : int, original_ask : bool = True) -> tuple[int,List[FinishedTrajectory]]:
 
@@ -59,13 +53,11 @@ class BranchingCounterManager(BaseCounterManager):
             new_nodes = self._wrap_extract(snapshot[idx], forced=send_quantity)
             current_nb = len(new_nodes)
             forced_rest = send_quantity - current_nb
-            # print(f"force extract {current_nb} from {idx}")
             if forced_rest <= 0:
                 return current_nb, new_nodes
 
             # We have not good different data from this stage
             if not finished_stage[idx]:
-                # print(f"{idx} stop here")
                 # The stage from which we are trying to extract more data is not ended
                 # Therefore we will just return these one (which will make the next stage running)
                 # or if 0, we are waiting for the end of one of them.
@@ -76,7 +68,6 @@ class BranchingCounterManager(BaseCounterManager):
                 n, previous_nodes = recursive_extract_node(idx-1, forced_rest, original_ask=False)
                 current_nb += n
                 new_nodes.extend(previous_nodes)
-                # print(f"recursive extract {n} from {idx}")
                 rest = send_quantity - current_nb
                 if rest <= 0 or not original_ask:
                     # Previous stage returned enough data we return
@@ -84,7 +75,6 @@ class BranchingCounterManager(BaseCounterManager):
                     return current_nb, new_nodes
 
                 if current_nb > 0 or not all(finished_stage[:idx]):
-                    # print(f"{idx} have reached where there is still sub stage running or new nodes incoming")
                     # There are still some precedent stages running
                     # We launched some nodes
                     # -> We return at this level to avoid fullfilling, maybe novel nodes will brings good path
@@ -96,14 +86,10 @@ class BranchingCounterManager(BaseCounterManager):
             # Here that's means that ALL precedent stages are finished and do not have good path for us.
             # -> We fullfill
 
-            # print(f"FULLFILL for stage {idx} need : {rest}. There is {len(snapshot[idx].acceptable_suc)} acceptable and {len(snapshot[idx].optimal_suc)} optimal")
             fullfiled_node = self._wrap_fullfil(snapshot[idx], rest)
-            # print(f"Extended with {len(fullfiled_node)}")
             new_nodes.extend(fullfiled_node)
             return current_nb + len(fullfiled_node), new_nodes # In all case return we can't do more here
 
-        # print([f"Stage{i} {[n.get_traj_id() for n in e]}" for i, e in enumerate(extracted_nodes)])
-        # print(finished_stage)
 
         out : List[FinishedTrajectory] = []
         precedent_new = 0
@@ -137,7 +123,6 @@ class BranchingCounterManager(BaseCounterManager):
                 else:
                     retry_requests.append((idx, rest_needed))
                     # We will try to extract more data from previous stage
-                    # print(f"stage {idx} needs {need_data[idx]}-{precedent_new}")
                     n, o = recursive_extract_node(idx-1, rest_needed)
                     out.extend(o)
                 if n > 0:
@@ -163,10 +148,8 @@ class BranchingCounterManager(BaseCounterManager):
                 self.child_counter[traj.terminal_node.get_stage_id()]+=1
         #         d[traj.terminal_node.stage_id] +=1
 
-        # print("Launching : ", d)
 
         # if out:
-        #     print(self.child_counter)
 
         if len(out) > 0:
             released = [

@@ -7,7 +7,6 @@ import logging, threading
 
 from magma_core.simulation.data_structures import (
     EmptyInstruction,
-    Instruction,
     Situation,
 )
 from magma_core.simulation.skills import SkillStateRef
@@ -18,7 +17,6 @@ from magma_gen.graph.data_structure import (
     ResumeGraphWork,
     StageContinuation,
 )
-from magma_gen.graph.node_info import NodeResult
 from magma_gen.graph.nodes import (
     AgentNode,
     CompleteSituationNode,
