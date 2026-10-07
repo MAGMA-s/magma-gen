@@ -95,7 +95,6 @@ class BaseCounterManager(ABC):
             #     else:
             #         supp = ""
             #     s+=f"\nStage {i} : {stag.coaching} {supp}"
-            # print(s)
             self.per_stage_nb[stage_id].coaching_add(nb)
             
 
@@ -108,7 +107,6 @@ class BaseCounterManager(ABC):
             #     else:
             #         supp = ""
             #     s+=f"\nStage {i} : {stag.coaching} {supp}"
-            # print(s)
             stage_counter = self.per_stage_nb[stage_id]
             stage_counter.coaching_end(nb)
             stage_finished = stage_counter.is_finish()
@@ -260,7 +258,6 @@ class BaseCounterManager(ABC):
         """
         out = True
         with self.counter_lock:
-            # print("Check all done : " + str([f"stage {k} : {v.to_str()}" for k,v in self.per_stage_nb.items()]))
             stages = self.per_stage_nb.values()
             if not len(stages) == total_nb_of_stage:
                 out = False

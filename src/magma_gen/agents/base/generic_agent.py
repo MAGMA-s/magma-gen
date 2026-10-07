@@ -95,12 +95,12 @@ class BaseAgentManager:
             ti = time.time() - ti
             response.raise_for_status()
         except ConnectionError as e:
-            raise Exception(f"[MagmaLLM] Connection error: {e}") from e
+            raise RuntimeError(f"[MagmaLLM] Connection error: {e}") from e
         except RequestException as e:
             response_text = ""
             if getattr(e, "response", None) is not None:
                 response_text = f"\nResponse body: {e.response.text}"
-            raise Exception(f"[MagmaLLM] Request failed: {e}{response_text}") from e
+            raise RuntimeError(f"[MagmaLLM] Request failed: {e}{response_text}") from e
 
         self.logger.info(
             "Container call endpoint=%s completed in %.2fs with payload_size=%d",

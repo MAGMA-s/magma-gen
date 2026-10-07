@@ -2,10 +2,11 @@
 # Copyright (c) 2026, Loan Bernat
 
 from queue import Queue
-from typing import List, Optional, Union
+from typing import Optional, Union
 import logging
 
 from magma_core.workers import LMWorker, LMWorkerPool
+from magma_core.configs import CoachingConfig
 
 from magma_gen.graph import AgentNode
 from magma_gen.managers.coaching import CoachingManager
@@ -28,9 +29,9 @@ class NodeEndManager(
     - updates counters and completion logs;
     - optionally queues coaching requests or coached nodes.
 
-    The graph remains mode-agnostic. Agent-specific node creation should
-    eventually be delegated to the active agent package; the temporary coaching
-    reinjection path is isolated in NodeEndCoachingMixin.
+    Agent-specific correction materialization belongs to the HTTP agent.
+    BaseAgentCoachingManager creates alternative inputs and queues them for
+    that same inference and skill execution path.
     """
 
     def __init__(
@@ -39,11 +40,13 @@ class NodeEndManager(
         coaching_manager: Optional[CoachingManager],
         ollama_worker: Union[LMWorker, LMWorkerPool],
         counter_manager: BaseCounterManager,
+        coaching_config: CoachingConfig,
     ) -> None:
         self.worker = ollama_worker
         self.coaching_manager = coaching_manager
         self.graph_manager = graph_manager
         self.counter_manager = counter_manager
+        self.coaching_config = coaching_config
 
         self.deactivate_coaching = False
         self.coaching_pending: Queue[AgentNode] = Queue()

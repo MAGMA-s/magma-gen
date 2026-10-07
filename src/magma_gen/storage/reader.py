@@ -1,8 +1,18 @@
-"""Shared v2 graph reader for the viewer and export launcher."""
+"""Graph reader shared by the viewer and export launcher."""
 from pathlib import Path
+from typing import Any
 import json
 from magma_core.protocol.agent import AgentInput
-from magma_core.protocol.graph import SAVE_VERSION, CandidateRecord, SituationRecord
+from magma_core.protocol.graph import CandidateRecord, SituationRecord
+from magma_gen.version import validate_generator_version
+
+
+def validate_graph_metadata(metadata: dict[str, Any]) -> None:
+    if not isinstance(metadata, dict):
+        raise ValueError('Graph metadata must be a JSON object')
+    if 'schema_version' in metadata:
+        raise ValueError('Legacy graph saves with schema_version are no longer supported; generate a new run')
+    validate_generator_version(metadata.get('generator_version'))
 
 
 class SavedGraph:
@@ -12,8 +22,7 @@ class SavedGraph:
         if config.is_symlink():
             raise ValueError('Invalid config location')
         self.metadata = json.loads(config.read_text())
-        if self.metadata.get('schema_version') != SAVE_VERSION:
-            raise ValueError('Unsupported graph format; only v2 is accepted')
+        validate_graph_metadata(self.metadata)
         if self.metadata.get('export_complete') is not True:
             raise ValueError('Incomplete graph save')
         roots = self.metadata.get('roots')

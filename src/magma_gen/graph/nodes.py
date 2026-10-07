@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 from __future__ import annotations
-from copy import deepcopy
 from itertools import count
 from magma_core.protocol.agent import AgentInput, AgentInstruction, AgentOutput
 from magma_core.domain.agent_call import Call
@@ -196,8 +195,10 @@ class AgentNode(Node):
     
     # Setters
 
-    def set_step_summary(self, step_summary: StepStatusSummary):
+    def set_step_summary(self, step_summary: StepStatusSummary) -> None:
         self.step_summary = step_summary
+        if self.observer is not None:
+            self.observer.update(self)
 
     def mark_as_optimal(self):
         self.stage_end = StageEndStatus.OPTIMAL

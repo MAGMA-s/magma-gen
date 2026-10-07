@@ -15,6 +15,7 @@ from typing import List, Optional
 
 from magma_core.utils.text_utils import auto_cast
 from magma_core.configs import MAGMAConfig
+from magma_gen import __version__
 
 
 def _normalize_backend_instances(raw_backends: Optional[List[str]]) -> List[str]:
@@ -49,7 +50,7 @@ def _non_negative_int(value: str) -> int:
     return parsed
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Launch Magma Training Dual Training")
+    parser = argparse.ArgumentParser(description="Generate robotic interaction data with MAGMA")
     parser.add_argument(
         "folder_name",
         type=str,
@@ -75,13 +76,6 @@ def parse_args():
         default=None,
         help="The name of the specific Task Definition class : 'scenario_name.task_class_name'. It won't use the curriculum building but the task is build dynamically."
     )
-    group.add_argument(
-        "--scenarios", "-s",
-        type=str,
-        nargs="+",
-        default=['all'],
-        help="The names of scenarios to load tasks from. You can specify 'all' to do on all possible tasks. It will use the curriculum system"
-    )
 
     parser.add_argument(
         '--nb-branch', '--nb_branch', '-n',
@@ -97,17 +91,6 @@ def parse_args():
         '--no-coaching', '--no_coaching', '-nc',
         action="store_true",
         help="If specified it deactivates the coaching system."
-    )
-    parser.add_argument(
-        "--coaching-provider",
-        choices=["llm", "human"],
-        default=None,
-        help="Select whether coaching requests are handled by an LLM or MAGMA Coaching GUI.",
-    )
-    parser.add_argument(
-        "--coaching-endpoint",
-        default=None,
-        help="Base URL of MAGMA Coaching GUI when --coaching-provider=human.",
     )
     parser.add_argument(
         "--register-successful-coaching",
@@ -190,6 +173,10 @@ def parse_args():
     )
     if any(arg.split("=", 1)[0] in {"--viewer", "--viewer-port"} for arg in sys.argv[1:]):
         parser.error("--viewer/--viewer-port were removed. Start magma-gen viewer separately.")
+    if any(arg.split("=", 1)[0] in {"--coaching-provider", "--coaching-endpoint"} for arg in sys.argv[1:]):
+        parser.error("--coaching-provider/--coaching-endpoint were removed. Coaching uses configured LLM backends.")
+    if any(arg.split("=", 1)[0] in {"--scenarios", "-s"} for arg in sys.argv[1:]):
+        parser.error("Curriculum generation was never implemented. Use --preset or --definition.")
     args, unknown = parser.parse_known_args()
 
     # Parse extra --key value pairs
@@ -253,10 +240,6 @@ def build_generate_override_from_cli(args) -> dict:
     coaching_override = {}
     if args.no_coaching or args.no_judge:
         coaching_override["enabled"] = False
-    if getattr(args, "coaching_provider", None) is not None:
-        coaching_override["provider"] = args.coaching_provider
-    if getattr(args, "coaching_endpoint", None) is not None:
-        coaching_override["endpoint"] = args.coaching_endpoint
     examples_override = {}
     if getattr(args, "register_successful_coaching", False):
         examples_override["register_successful"] = True
@@ -304,7 +287,7 @@ def resolve_config_path(path: Optional[str]) -> Optional[Path]:
 
 
 def main(args):
-    from .runners import GenerationTaskRunner, GenerationScenarioRunner
+    from .runners import GenerationTaskRunner
 
     print(f"[MAGMA-GEN] Loading...")
 
@@ -316,13 +299,13 @@ def main(args):
     from magma_gen.observation.client import ViewerClient
     from magma_gen.observation import GraphObserver
     f_path = os.path.join("output", args.folder_name)
-    target = args.preset or args.definition or ", ".join(args.scenarios)
+    target = args.preset or args.definition
     metadata = {
         "run_id": str(uuid4()), "path": str(Path(f_path).resolve()),
-        "scenario": target.split(".", 1)[0] if args.preset or args.definition else target,
+        "scenario": target.split(".", 1)[0],
         "target": target,
-        "target_kind": "preset" if args.preset else "definition" if args.definition else "scenario",
-        "schema_version": "2.0",
+        "target_kind": "preset" if args.preset else "definition",
+        "generator_version": __version__,
     }
     client = ViewerClient.connect(metadata)
     observer = GraphObserver(client.apply) if client else None
@@ -348,6 +331,7 @@ def main(args):
                 config=magma_config,
                 open_gui=args.gui,
                 observer=observer,
+                viewer_client=client,
                 run_metadata={key: value for key, value in metadata.items() if key != "path"},
                 output_folder=f_path,
                 judge=not args.no_judge,
@@ -361,26 +345,13 @@ def main(args):
                 config=magma_config,
                 open_gui=args.gui,
                 observer=observer,
-                run_metadata={key: value for key, value in metadata.items() if key != "path"},
-                output_folder=f_path,
-                judge=not args.no_judge,
-            )
-        elif len(args.scenarios) > 0:
-            if args.skills:
-                raise ValueError("--skills is only supported with --preset or --definition")
-            if args.extra != {}:
-                print(f"[RUNNER] You use the --scenario and specified some extra args : {args.extra.keys()}. They will be ignored.")
-            runner = GenerationScenarioRunner(
-                args.scenarios,
-                magma_config=magma_config,
-                open_gui=args.gui,
-                observer=observer,
+                viewer_client=client,
                 run_metadata={key: value for key, value in metadata.items() if key != "path"},
                 output_folder=f_path,
                 judge=not args.no_judge,
             )
         else:
-            raise RuntimeError("Please specify either task or scenarios.")
+            raise ValueError("Please specify --preset or --definition.")
 
         runner.run()
         completed = True

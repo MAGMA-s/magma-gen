@@ -13,7 +13,6 @@ from magma_gen.graph import NodeInjection, AgentNode
 from magma_gen.coaching.remote import RemoteCoaching
 from magma_core.protocol.payload import BasePayload
 from magma_core.protocol.agent_coaching import CoachingLog
-from magma_core.workers import HumanCoachingError, HumanCoachingSkip
 
 from .coach_structure import CoachingRequest, TrajectoryStep
 from .coach_shared_state import SharedCoachingState, RequestFinalization
@@ -75,25 +74,14 @@ class BaseCoach(ABC):
                         payload,
                         output,
                     )
-                    if payload.force_save_example:
-                        self.shared_state.example_registry.request_force_save(
-                            request.request_id
-                        )
                 callback(fut)
             except Exception as exc:
-                if isinstance(exc, HumanCoachingError):
-                    self.shared_state.set_fatal_error(exc)
                 request_id = request.request_id if request is not None else None
                 if (
                     request is None
                     or not self.shared_state.has_request(request.request_id)
                 ):
-                    log = (
-                        self.logger.info
-                        if isinstance(exc, HumanCoachingSkip)
-                        else self.logger.exception
-                    )
-                    log(
+                    self.logger.exception(
                         "Coaching callback ended after request finalization "
                         "request_id=%s payload=%s",
                         request_id,
@@ -101,34 +89,10 @@ class BaseCoach(ABC):
                     )
                     return
 
-                if isinstance(exc, HumanCoachingSkip):
-                    self.logger.info(
-                        (
-                            "Human skipped coaching request_id=%d type=%s stage=%d "
-                            "node=%d target=%d payload=%s reason=%s"
-                        ),
-                        request.request_id,
-                        request.coaching_type,
-                        request.stage_id,
-                        request.terminal_node.get_id(),
-                        request.target_node.get_id(),
-                        payload.__class__.__name__,
-                        exc,
-                    )
-                else:
-                    self.logger.exception(
-                        (
-                            "Coaching callback failed; aborting request_id=%d type=%s "
-                            "stage=%d node=%d target=%d payload=%s error=%s"
-                        ),
-                        request.request_id,
-                        request.coaching_type,
-                        request.stage_id,
-                        request.terminal_node.get_id(),
-                        request.target_node.get_id(),
-                        payload.__class__.__name__,
-                        exc,
-                    )
+                self.logger.exception(
+                    "Coaching callback failed; aborting request_id=%d payload=%s error=%s",
+                    request.request_id, payload.__class__.__name__, exc,
+                )
                 try:
                     self._abort_request(request)
                 except Exception:

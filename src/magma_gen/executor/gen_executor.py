@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Dict, List, Any, Tuple, cast, Union, Type, Optional
+from typing import Dict, List, Any, Tuple, Union, Optional
 from copy import deepcopy
 from collections import OrderedDict, defaultdict
 from magma_core.simulation.tasks.base_task import BaseTask
@@ -192,7 +192,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
         Transforms this into a batched sequence of steps per environment.
         """
 
-        # print("------- ACTION COMPUTE -------")
 
         # Verify If there is no waiting env in priority.
         # AND puts empty tool call into the self.empty_tool_call
@@ -232,7 +231,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
                 self.env_execution_manager.add_to_executing_dict(tool_infos, env_info.env_id)
 
                 if tool_infos.is_full_error():
-                    # print(f"[FunctionExecutor] No poses returned for {func_name} : {tool_execution.reason}")
                     continue
 
                 self.trajectory_converter.transform_poses_in_actions(
@@ -240,8 +238,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
                     env_info.env_id
                 )
 
-        # print("tmp added : ", [t.node_id for t in self.tmp_empty_tool])
-        # print("current executing : ", [f"{tool.node_id} to {env_id}" for env_id, tool in self.env_execution_manager.get_current_env_execution().items()])
 
     def alias_node_state(self, source_node_id: int, target_node_id: int) -> None:
         self.env_execution_manager.add_ref_between_nodes_id(
@@ -595,7 +591,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
                     env_state_dict,
                 )
 
-        # print(self.env_execution_manager.current_executing_envs)
 
         if env_to_remove:
             if env_state_dict == {}:
@@ -733,7 +728,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
                     out[tool_infos.node_id],
                     origin="empty_tool_non_text_stage",
                 )
-                # print(f"EMPTY CALL RECEIVED {tool_infos.node_id} with {tool_infos.current_agent_step} on stage {tool_infos.current_task_stage}")
                 continue
 
             model_answer = tool_infos.execution_request.get_say()
@@ -1049,8 +1043,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
         """
         out = []
 
-        # print("RECEIVE : ", list(tools_call.keys()))
-        # print([k['id'] for k in self.req_waiting_list])
 
         cpt = 0
         for node_id, waiting_request in self.req_waiting_list:
@@ -1068,9 +1060,6 @@ class ToolsGenExecutor(SingleTaskExecutor):
 
         self.req_waiting_list = self.req_waiting_list[cpt:]
 
-        # print("Giving priority to first elements")
-        # print(out)
-        # print(self.req_waiting_list)
 
         for node_id, execution_request in tools_call.items():           
             source_saved_data = self.env_execution_manager.get_saved_node_dict(

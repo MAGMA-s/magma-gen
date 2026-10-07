@@ -16,6 +16,8 @@ from uuid import uuid4
 
 from magma_core.configs import CoachingExamplesConfig
 from magma_core.protocol.payload import BasePayload
+from magma_gen import __version__
+from magma_gen.version import validate_generator_version
 
 from .coach_structure import (
     CoachingRequest,
@@ -24,8 +26,6 @@ from .coach_structure import (
 )
 
 
-SCHEMA_VERSION = 6
-OPTIMAL_SCHEMA_VERSION = 1
 MAX_CASES_PER_BUCKET = 5
 
 
@@ -142,8 +142,6 @@ class CoachingExampleRequestState:
     key: CoachingExampleKey
     candidate: Optional[CoachingExampleCase]
     selected_cases: list[CoachingExampleCase] = field(default_factory=list)
-    force_save_offered: bool = False
-    force_save_requested: bool = False
 
 
 class CoachingExampleRegistry:
@@ -151,11 +149,9 @@ class CoachingExampleRegistry:
         self,
         config: CoachingExamplesConfig,
         *,
-        provider: str,
         agent_type: str,
     ) -> None:
         self.config = config
-        self.provider = provider
         self.agent_type = agent_type
         self.cache_root = Path(config.cache_dir)
         self.cache_dir = self.cache_root / "coaching_examples"
@@ -213,14 +209,16 @@ class CoachingExampleRegistry:
                     raw_example = json.load(file)
                 if not isinstance(raw_example, dict):
                     raise ValueError("A coaching example must be an object")
-                if raw_example.get("schema_version") != SCHEMA_VERSION:
-                    self.logger.info(
-                        "Ignoring outdated coaching example path=%s schema_version=%s",
-                        path,
-                        raw_example.get("schema_version"),
-                    )
-                    continue
-                if set(raw_example) != {"schema_version", "key", "case"}:
+                if "schema_version" in raw_example:
+                    if (type(raw_example.get("schema_version")) is not int
+                            or raw_example["schema_version"] != 6
+                            or "generator_version" in raw_example):
+                        raise ValueError("Unsupported legacy coaching cache format")
+                    version_field = "schema_version"
+                else:
+                    validate_generator_version(raw_example.get("generator_version"))
+                    version_field = "generator_version"
+                if set(raw_example) != {version_field, "key", "case"}:
                     raise ValueError("A coaching example file has invalid fields")
                 raw_key = raw_example["key"]
                 if not isinstance(raw_key, dict):
@@ -262,8 +260,17 @@ class CoachingExampleRegistry:
                     data = json.load(file)
                 if not isinstance(data, dict):
                     raise ValueError("An optimal trajectory example must be an object")
-                if data.get("schema_version") != OPTIMAL_SCHEMA_VERSION:
-                    raise ValueError("Unsupported optimal trajectory schema_version")
+                if "schema_version" in data:
+                    if (type(data.get("schema_version")) is not int
+                            or data["schema_version"] != 1
+                            or "generator_version" in data):
+                        raise ValueError("Unsupported legacy optimal trajectory cache format")
+                    version_field = "schema_version"
+                else:
+                    validate_generator_version(data.get("generator_version"))
+                    version_field = "generator_version"
+                if set(data) != {version_field, "trajectory"}:
+                    raise ValueError("An optimal trajectory cache file has invalid fields")
                 trajectory = data.get("trajectory")
                 if (
                     not isinstance(trajectory, list)
@@ -336,10 +343,7 @@ class CoachingExampleRegistry:
             candidate = None
             if (
                 self.config.register_successful
-                and (
-                    len(stored_cases) < MAX_CASES_PER_BUCKET
-                    or self.provider == "human"
-                )
+                and len(stored_cases) < MAX_CASES_PER_BUCKET
             ):
                 trajectory = [
                     step.to_diagnose_format()
@@ -354,7 +358,7 @@ class CoachingExampleRegistry:
 
             selectable_cases = (
                 deepcopy(stored_cases[-MAX_CASES_PER_BUCKET:])
-                if self.config.use_for_automatic and self.provider == "llm"
+                if self.config.use_for_automatic
                 else []
             )
             if candidate is not None or selectable_cases:
@@ -407,15 +411,6 @@ class CoachingExampleRegistry:
                 if state is None
                 else [case.to_dict() for case in state.selected_cases]
             )
-            payload.allow_force_save_example = bool(
-                self.provider == "human"
-                and self.config.register_successful
-                and state is not None
-                and state.candidate is not None
-                and not state.force_save_offered
-            )
-            if payload.allow_force_save_example and state is not None:
-                state.force_save_offered = True
 
         payload.set_coaching_examples(selected_cases)
         if selected_cases:
@@ -494,7 +489,7 @@ class CoachingExampleRegistry:
                 with temporary_path.open("x", encoding="utf-8") as file:
                     json.dump(
                         {
-                            "schema_version": OPTIMAL_SCHEMA_VERSION,
+                            "generator_version": __version__,
                             "trajectory": trajectory,
                         },
                         file,
@@ -539,13 +534,6 @@ class CoachingExampleRegistry:
             if phase_name == "diagnosis":
                 state.candidate.diagnosis = deepcopy(phase_data)
 
-    def request_force_save(self, request_id: int) -> None:
-        if self.provider != "human":
-            return
-        with self._lock:
-            state = self._request_states.get(request_id)
-            if state is not None and state.candidate is not None:
-                state.force_save_requested = True
 
     def record_diagnosis(
         self,
@@ -594,31 +582,6 @@ class CoachingExampleRegistry:
                     continue
                 self._append_case_locked(state.key, state.candidate)
 
-    def register_forced_request(self, request_id: int) -> bool:
-        if self.provider != "human":
-            return False
-        with self._lock:
-            state = self._request_states.get(request_id)
-            if (
-                state is None
-                or state.candidate is None
-                or state.candidate.diagnosis is None
-                or not state.force_save_requested
-            ):
-                return False
-            if not self._append_case_locked(
-                state.key,
-                state.candidate,
-                force=True,
-            ):
-                return False
-            self._request_states.pop(request_id, None)
-            self._attempt_requests = {
-                attempt_id: candidate_request_id
-                for attempt_id, candidate_request_id in self._attempt_requests.items()
-                if candidate_request_id != request_id
-            }
-            return True
 
     def _directory_for_key(self, key: CoachingExampleKey) -> Path:
         bucket_name = "__".join(
@@ -639,8 +602,6 @@ class CoachingExampleRegistry:
         self,
         key: CoachingExampleKey,
         candidate: CoachingExampleCase,
-        *,
-        force: bool = False,
     ) -> bool:
         try:
             validated_candidate = CoachingExampleCase.from_dict(
@@ -655,7 +616,7 @@ class CoachingExampleRegistry:
             return False
         bucket = self._buckets.get(key)
         existing_cases = [] if bucket is None else bucket.cases
-        if len(existing_cases) >= MAX_CASES_PER_BUCKET and not force:
+        if len(existing_cases) >= MAX_CASES_PER_BUCKET:
             self.logger.info("Coaching example bucket is full key=%s", key)
             return False
         target_directory = self._directory_for_key(key)
@@ -677,7 +638,7 @@ class CoachingExampleRegistry:
             with temporary_path.open("x", encoding="utf-8") as file:
                 json.dump(
                     {
-                        "schema_version": SCHEMA_VERSION,
+                        "generator_version": __version__,
                         "key": key.to_dict(),
                         "case": validated_candidate.to_dict(),
                     },
@@ -707,10 +668,9 @@ class CoachingExampleRegistry:
         )
         self._buckets[key] = updated_bucket
         self.logger.info(
-            "Registered coaching case key=%s size=%d forced=%s path=%s",
+            "Registered coaching case key=%s size=%d path=%s",
             key,
             len(updated_bucket.cases),
-            force,
             target_path,
         )
         return True

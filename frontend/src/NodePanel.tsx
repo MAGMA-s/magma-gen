@@ -1,8 +1,20 @@
 import { useEffect, useState } from 'react';
+import CoachPanel from './CoachPanel';
+import type { Command, InterventionSubmission } from './control';
 import { Section, StructuredValue } from './Sections';
 import { stageLabel, type Stage, statusLabels, type GraphNode, type NodeDetail } from './types';
 
-export default function NodePanel({ node, runId, stage, onClose }: { node: GraphNode; stage?: Stage; runId: string; onClose: () => void }) {
+export default function NodePanel({ node, runId, stage, onClose, coachMode = false, sessionId, submission, alternativeId, onSubmit }: {
+  node: GraphNode;
+  stage?: Stage;
+  runId: string;
+  onClose: () => void;
+  coachMode?: boolean;
+  sessionId: string;
+  submission?: InterventionSubmission;
+  alternativeId?: number;
+  onSubmit: (command: Command) => void;
+}) {
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -18,7 +30,7 @@ export default function NodePanel({ node, runId, stage, onClose }: { node: Graph
     <div className={`badge ${node.status}`}>{statusLabels[node.status] ?? node.status}</div>
     <p className="muted">{node.stage_id == null ? "Stage non enregistré dans cet export" : `Stage ${node.stage_id + 1}${stage ? ` · ${stageLabel(stage)}` : ""}`}</p>
     {error && <p role="alert">{error}</p>}
-    {detail?.id === node.id ? <>
+    {detail?.id === node.id ? coachMode ? <CoachPanel detail={detail} sessionId={sessionId} submission={submission} alternativeId={alternativeId} onSubmit={onSubmit} /> : <>
       <section className="section">
         <h3>Instruction</h3>
         <div className="section-content"><StructuredValue value={detail.input.instruction} /></div>

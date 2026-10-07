@@ -159,7 +159,7 @@ class SharedCoachingState:
         with self.shared_thread_lock:
             error = self.fatal_error
         if error is not None:
-            raise RuntimeError(f"Fatal human coaching failure: {error}") from error
+            raise RuntimeError(f"Fatal coaching failure: {error}") from error
 
    
 
@@ -309,6 +309,7 @@ class SharedCoachingState:
                 extras=list(extras or []),
                 coaching_type=request.coaching_type,
                 coaching_request_id=request.request_id,
+                source_metadata=dict(request.source_metadata),
                 applies_trajectory_diagnostic=applies_trajectory_diagnostic,
             )
         )
@@ -359,7 +360,6 @@ class SharedCoachingState:
         extras: Optional[List[NodeInjection]] = None,
         prune_waiting: bool = True,
     ) -> RequestFinalization:
-        self.example_registry.register_forced_request(request.request_id)
         with self.dispatch_condition:
             return self._finalize_request_locked(
                 request,

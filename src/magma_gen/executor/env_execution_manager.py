@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026, Loan Bernat
 
-from typing import Any, List, Dict, Optional, Union
+from typing import Any, List, Dict, Optional
 import threading
 import copy
 

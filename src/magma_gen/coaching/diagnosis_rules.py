@@ -4,8 +4,6 @@
 from dataclasses import dataclass
 from typing import Mapping
 
-from magma_core.simulation.data_structures import ToolErrorFlag
-
 from .coach_structure import CoachingTerminalEvent, DiagnosisResult
 
 

@@ -3,34 +3,50 @@
 
 [project]
 name = "magma_gen"
-version = "2.0.0b2"
-description = "MAGMA-GEN is a pipeline which allows to generate interaction-grounded data without human annotation for robotic tasks."
+version = "2.0.0"
+description = "Robotic interaction data generation with branching graphs, agent coaching, and a live web viewer"
 readme = "README.md"
+license = "BSD-2-Clause"
+license-files = ["LICENSE"]
+authors = [{name = "Loan Bernat", email = "l.bernat@sileane.com"}]
+keywords = ["robotics", "llm", "agents", "simulation", "datasets", "magma"]
 requires-python = ">=3.12,<3.13"
-classifiers = ["Development Status :: 4 - Beta"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
-    "magma_core[simulation]>=2.0.0b3,<3.0.0",
+    "magma_core[simulation]>=2.0.1,<3.0.0",
     "magma_scenarios>=2.0.0,<3.0.0",
     "PyYAML",
     "requests",
+    "packaging>=23",
     "torch",
 ]
 
 [project.urls]
+Homepage = "https://magma-rob.github.io/"
 Documentation = "https://magma-rob.github.io/docs/intro"
 Repository = "https://github.com/MAGMA-rob/magma-gen"
 Issues = "https://github.com/MAGMA-rob/magma-gen/issues"
+Changelog = "https://github.com/MAGMA-rob/magma-gen/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "magma_gen[gui]"]
 gui = ["fastapi>=0.110", "uvicorn>=0.27"]
 
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["magma_gen*"]
 
 [tool.setuptools.package-data]
 "magma_gen" = ["*.json"]

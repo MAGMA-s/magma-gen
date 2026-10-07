@@ -23,24 +23,30 @@ class GraphQueueStateMixin(GraphManagerMixin):
         Clear graph-local state before a new generation run.
 
         The worker thread itself is not restarted here; this mirrors the old
-        manager behavior and only resets queues, counters, and cached ids.
+        manager behavior and only resets queues and cached ids. The runner
+        resets the counter manager separately.
         """
         self.root_nodes = []
         self.retry_stage_nodes = {}
         self.pending = Queue()
         with self.running_lock:
             self.running.clear()
+            self.nodes_by_id.clear()
+            self.NODE_ID = 1
+        with self.update_lock:
+            self.updating_env = []
+            self.update = False
         with self.paraphrasing_lock:
             self.pending_for_paraphrasing.clear()
             self.pending_instruction_releases = 0
         self.no_more_node_availaible = 0
-        self.NODE_ID = 1
 
     def get_new_node_id(self) -> int:
         """Return a fresh graph node id for a newly generated AgentNode."""
-        node_id = self.NODE_ID
-        self.NODE_ID += 1
-        return node_id
+        with self.running_lock:
+            node_id = self.NODE_ID
+            self.NODE_ID += 1
+            return node_id
 
     def has_pending(self) -> bool:
         """Return True when at least one SituationNode is waiting for an agent."""
@@ -59,6 +65,14 @@ class GraphQueueStateMixin(GraphManagerMixin):
         """Return ids currently executing in the environment."""
         with self.running_lock:
             return list(self.running.keys())
+
+    def get_node(self, node_id: int) -> AgentNode:
+        """Keep executed decisions addressable for viewer interventions."""
+        with self.running_lock:
+            try:
+                return self.nodes_by_id[node_id]
+            except KeyError as error:
+                raise ValueError(f"Unknown agent node {node_id}") from error
 
     def get_running_node(self, node_id: int) -> AgentNode:
         with self.running_lock:
@@ -151,13 +165,14 @@ class GraphQueueStateMixin(GraphManagerMixin):
         """
         Register valid AgentNodes that have been sent to the executor.
         """
-        added = {}
-        for node in running_nodes:
-            added[node.get_id()] = node
-            self.counter_manager.add_running_per_stage(node.get_stage_id())
-
         with self.running_lock:
+            added = {node.get_id(): node for node in running_nodes}
+            if len(added) != len(running_nodes) or self.nodes_by_id.keys() & added.keys():
+                raise ValueError("Agent node identifiers must be unique within a graph")
+            for node in running_nodes:
+                self.counter_manager.add_running_per_stage(node.get_stage_id())
             self.running.update(added)
+            self.nodes_by_id.update(added)
 
     def get_nb_remaining(self) -> int:
         """Return pending plus running node count for progress logs."""
